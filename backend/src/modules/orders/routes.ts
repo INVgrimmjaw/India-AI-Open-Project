@@ -50,6 +50,24 @@ const OrderWithHistory = Type.Object({
   ),
 });
 
+const NewOrderBody = Type.Object(
+  {
+    restaurant_id: Uuid,
+    items: Type.Array(Item, { minItems: 1, maxItems: 50 }),
+    drop: Type.Object({ ...LatLng.properties, address: Type.Optional(Type.String({ maxLength: 300 })) }),
+  },
+  {
+    // Shown at /docs. A test sends this example, so it stays valid.
+    examples: [
+      {
+        restaurant_id: "3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b",
+        items: [{ name: "Masala Dosa", quantity: 2, price: 90 }],
+        drop: { lat: 12.98, lng: 77.6, address: "12 MG Road" },
+      },
+    ],
+  },
+);
+
 const Params = Type.Object({ id: Uuid });
 
 export const orderRoutes: FastifyPluginAsyncTypebox<{ pool: Pool }> = async (app, { pool }) => {
@@ -65,11 +83,7 @@ export const orderRoutes: FastifyPluginAsyncTypebox<{ pool: Pool }> = async (app
           "`Idempotency-Replayed: true`. The same key with a different body is a 422.",
         security: bearerAuth,
         headers: Type.Object({ "idempotency-key": Type.String({ minLength: 1, maxLength: 255 }) }),
-        body: Type.Object({
-          restaurant_id: Uuid,
-          items: Type.Array(Item, { minItems: 1, maxItems: 50 }),
-          drop: Type.Object({ ...LatLng.properties, address: Type.Optional(Type.String({ maxLength: 300 })) }),
-        }),
+        body: NewOrderBody,
         response: { 201: Order, ...errorResponses(400, 401, 403, 404, 422) },
       },
     },

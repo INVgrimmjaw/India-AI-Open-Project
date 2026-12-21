@@ -42,6 +42,16 @@ test("the OpenAPI document lists every endpoint", async () => {
   ]);
 });
 
+test("the order example shown in the docs creates an order", async () => {
+  const docs = await call("GET", "/docs/json");
+  const { example } = docs.body.paths["/api/orders"].post.requestBody.content["application/json"];
+  const { body: actors } = await call("POST", "/api/eval/actors", undefined, { restaurants: 1, customers: 1, near: NEAR });
+  const order = { ...example, restaurant_id: actors.restaurants[0].id };
+  const placed = await call("POST", "/api/orders", actors.customers[0].token, order, { "idempotency-key": "docs-example" });
+  assert.equal(placed.status, 201);
+  assert.equal(placed.body.total, 180);
+});
+
 test("the health check reaches the database", async () => {
   assert.deepEqual((await call("GET", "/health")).body, { status: "ok" });
 });
