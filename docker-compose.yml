@@ -1,0 +1,19 @@
+# Local PostgreSQL for development and tests.
+services:
+  postgres:
+    image: postgres:17-alpine
+    ports: ["5433:5432"]
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: tomato
+      POSTGRES_DB: tomato_dev
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/scripts/create-test-db.sql:/docker-entrypoint-initdb.d/create-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato_dev"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+volumes:
+  pgdata:
