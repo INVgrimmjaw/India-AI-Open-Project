@@ -7,7 +7,7 @@ fixes found while the deployment is running.
 | --- | --- | --- | --- | --- |
 | 1 | Mon 21 Dec | Project base, schema, auth and roles, order state machine, idempotent orders, signed payment webhook, eval hook, `/docs` | M1, M2, M6 | An order can be placed, paid, accepted and marked READY through the API, with tests |
 | 2 | Tue 22 Dec | Rider location store, offline detection, queue, dispatch worker, offers and accept, race tests | M3, M4, G1 | 100 riders and 300 orders in 2 minutes with no double assignment |
-| 3 | Wed 23 Dec | SSE tracking, ETA, AI support through Grok tool calls, delay classification, first deployment | M5, M7 | The live URL streams rider movement and answers "where is my order?" from real data |
+| 3 | Wed 23 Dec | SSE tracking, ETA, AI support through Groq tool calls, delay classification, first deployment | M5, M7 | The live URL streams rider movement and answers "where is my order?" from real data |
 | 4 | Thu 24 Dec | React frontend, simulator script, bonus features, final docs | G2, bonus | All roles usable in the browser; simulator passes against the live URL |
 
 ## Day 1 (done)
@@ -22,7 +22,7 @@ fixes found while the deployment is running.
 
 ## Day 2
 
-- [ ] `POST /api/riders/:id/location`: one row per rider, overwritten in place, with a geospatial index
+- [ ] `POST /api/riders/:id/location` with `{"lat", "lng"}`, the same field names the eval hook uses: one row per rider, overwritten in place, with a geospatial index
 - [ ] Riders silent for 60 seconds are treated as offline
 - [ ] Postgres job queue claimed with `FOR UPDATE SKIP LOCKED`; the job is written in the same transaction as READY
 - [ ] Dispatch worker: nearest available rider in radius, 30 second offer, then the next rider
@@ -33,7 +33,7 @@ fixes found while the deployment is running.
 
 - [ ] `GET /api/orders/:id/track` over SSE, fed by Postgres `LISTEN/NOTIFY`
 - [ ] ETA recalculated on each location ping
-- [ ] `POST /api/support/ask` using Grok (xAI) tool calls that read real order data, with a non-AI fallback
+- [ ] `POST /api/support/ask` using Groq tool calls that read real order data, with a non-AI fallback
 - [ ] Delay reason classification for ops
 - [ ] Deploy the API and database, and check that both stay up until 31 Jan
 

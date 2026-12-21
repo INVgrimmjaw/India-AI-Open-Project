@@ -16,7 +16,7 @@ Dispatch, live tracking, AI support and the React frontend are planned and not b
 | M4 | Dispatch worker, 30 second offers, safe under concurrency | Planned, day 2 |
 | M5 | Live tracking over SSE, with ETA | Planned, day 3 |
 | M6 | Signed payment webhook, idempotent, payment before acceptance | Done |
-| M7 | AI support with Grok tool calls | Planned, day 3 |
+| M7 | AI support with Groq tool calls | Planned, day 3 |
 | G1 | Integration tests for dispatch races | Planned, day 2 |
 | G2 | Simulator: 200 orders, 100 riders | Planned, day 4 |
 | Bonus | Batching, surge-aware assignment, rate limiting | Planned, day 4 |
@@ -129,4 +129,4 @@ Every error has the same shape, and `request_id` matches the server log:
 
 | Day | Tool | Used for |
 | --- | --- | --- |
-| 1 | Claude Code (Claude Opus 5.5) | Wrote the four-day plan, the backend code, the tests and these documents, working from the brief and the chosen stack (Node.js, PostgreSQL, React, Grok) |
+| 1 | Claude Code (Claude Opus 5.5) | Wrote the four-day plan, the backend code, the tests and these documents, working from the brief and the chosen stack (Node.js, PostgreSQL, React, Groq) |

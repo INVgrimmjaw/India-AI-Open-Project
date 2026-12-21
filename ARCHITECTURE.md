@@ -19,7 +19,7 @@ flowchart LR
     support[AI support<br/>planned, day 3]
   end
   db[(PostgreSQL)]
-  grok[Grok API<br/>planned, day 3]
+  groq[Groq API<br/>planned, day 3]
 
   client -->|register, login| auth
   client -->|place, change status| orders
@@ -34,11 +34,11 @@ flowchart LR
   dispatch -.->|offers| db
   db -.->|NOTIFY| tracking
   tracking -.->|status, location, ETA| client
-  support -.->|tool calls| grok
+  support -.->|tool calls| groq
   support -.->|reads orders| db
 
   classDef planned stroke-dasharray: 5 5
-  class locations,dispatch,tracking,support,grok planned
+  class locations,dispatch,tracking,support,groq planned
 ```
 
 | Path in `backend/src` | Responsibility |
