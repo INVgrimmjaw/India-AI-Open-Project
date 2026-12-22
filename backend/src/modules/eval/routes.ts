@@ -31,6 +31,7 @@ export const evalRoutes: FastifyPluginAsyncTypebox<{ pool: Pool }> = async (app,
       schema: {
         tags: ["eval"],
         summary: "Create test riders, restaurants and customers, with tokens",
+        description: "Restaurants are placed at `near`. Riders start online at `near` and go offline if they send no pings.",
         body: Type.Object({
           riders: Count,
           restaurants: Count,
@@ -56,6 +57,12 @@ export const evalRoutes: FastifyPluginAsyncTypebox<{ pool: Pool }> = async (app,
         const restaurants = await createUsers(tx, "restaurant", counts.restaurants);
         const customers = await createUsers(tx, "customer", counts.customers);
         await tx.query("INSERT INTO riders (id, capacity) SELECT unnest($1::uuid[]), $2", [riders, capacity]);
+        // Riders start online at the given point, so they can get offers before their first ping.
+        await tx.query(
+          `INSERT INTO rider_locations (rider_id, lat, lng, position)
+           SELECT unnest($1::uuid[]), $2, $3, ll_to_earth($2, $3)`,
+          [riders, near.lat, near.lng],
+        );
         await tx.query("INSERT INTO restaurants (id, lat, lng) SELECT unnest($1::uuid[]), $2, $3", [
           restaurants,
           near.lat,

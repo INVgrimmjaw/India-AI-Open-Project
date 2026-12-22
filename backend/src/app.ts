@@ -12,6 +12,7 @@ import { authRoutes } from "./modules/auth/routes.ts";
 import { evalRoutes } from "./modules/eval/routes.ts";
 import { orderRoutes } from "./modules/orders/routes.ts";
 import { paymentRoutes } from "./modules/payments/routes.ts";
+import { riderRoutes } from "./modules/riders/routes.ts";
 
 /** Wires the modules together. Tests call this too, so it does not open a port or run migrations. */
 export async function buildApp(config: Config, pool: Pool) {
@@ -55,6 +56,7 @@ export async function buildApp(config: Config, pool: Pool) {
 
   await app.register(authRoutes, { pool });
   await app.register(orderRoutes, { pool });
+  await app.register(riderRoutes, { pool, offlineAfterS: config.riderOfflineAfterS });
   await app.register(paymentRoutes, { pool, webhookSecret: config.webhookSecret });
   if (config.evalHooksEnabled) await app.register(evalRoutes, { pool });
 

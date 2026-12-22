@@ -8,6 +8,7 @@ export interface Config {
   jwtExpiresIn: string;
   webhookSecret: string;
   evalHooksEnabled: boolean;
+  riderOfflineAfterS: number;
 }
 
 /** Reads settings from the environment. Throws at startup, not on the first request that needs one. */
@@ -20,6 +21,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   const jwtSecret = required("JWT_SECRET");
   if (jwtSecret.length < 32) throw new Error("JWT_SECRET must be at least 32 characters long.");
+
+  const wholeNumber = (name: string, fallback: number): number => {
+    const value = Number(env[name] || fallback);
+    if (!Number.isInteger(value) || value <= 0) throw new Error(`${name} must be a whole number above 0.`);
+    return value;
+  };
 
   const port = Number(env.PORT || 4000);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("PORT must be a valid port number.");
@@ -34,5 +41,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     jwtExpiresIn: env.JWT_EXPIRES_IN || "12h",
     webhookSecret: required("PAYMENT_WEBHOOK_SECRET"),
     evalHooksEnabled: env.EVAL_HOOKS_ENABLED === "true",
+    riderOfflineAfterS: wholeNumber("RIDER_OFFLINE_AFTER_SECONDS", 60),
   };
 }

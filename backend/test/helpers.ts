@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
 import { after } from "node:test";
 import { buildApp } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
@@ -10,6 +11,37 @@ import { signPayload } from "../src/modules/payments/signature.ts";
 export const WEBHOOK_SECRET = "test-webhook-secret";
 export const NEAR = { lat: 12.9716, lng: 77.5946 };
 
+/** Moves a point north by a number of metres. */
+export const metresNorth = (point: { lat: number; lng: number }, metres: number) => ({
+  lat: point.lat + metres / 111_320,
+  lng: point.lng,
+});
+
+let pointsUsed = 0;
+/**
+ * A fresh spot for each test, 22 km from the last one. Riders left online by an earlier test are then
+ * well outside the dispatch radius and cannot take the next test's orders.
+ */
+export function nextPoint() {
+  pointsUsed += 1;
+  return { lat: 8 + pointsUsed * 0.2, lng: 77.5 };
+}
+
+// Node runs each test file in its own process, at the same time as the others. Each file gets its own
+// schema, emptied when the file starts, so files cannot see each other's riders or orders.
+const SCHEMA = `test_${basename(process.argv[1] ?? "unknown").replace(/\.test\.ts$/, "").replace(/\W/g, "_")}`;
+let schemaReset: Promise<void> | undefined;
+
+async function resetSchema(databaseUrl: string): Promise<void> {
+  const admin = createPool(databaseUrl, { max: 1 });
+  try {
+    await admin.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+    await admin.query(`CREATE SCHEMA ${SCHEMA}`);
+  } finally {
+    await admin.end();
+  }
+}
+
 interface TestActor {
   id: string;
   token: string;
@@ -17,14 +49,15 @@ interface TestActor {
 
 /**
  * Starts the real app against the test database, without opening a port.
- * Test files run at the same time and share the database, so every test creates its own actors
- * and no test may assume that a table is empty.
+ * Tests in one file share its schema, so every test creates its own actors.
  */
 export async function startApp(overrides: Partial<Config> = {}) {
   const databaseUrl = process.env.TEST_DATABASE_URL;
   if (!databaseUrl) throw new Error("Set TEST_DATABASE_URL to an empty database used only for tests.");
 
-  const pool = createPool(databaseUrl);
+  schemaReset ??= resetSchema(databaseUrl);
+  await schemaReset;
+  const pool = createPool(databaseUrl, { max: 20, searchPath: `${SCHEMA},public` });
   await migrate(pool);
   const app = await buildApp(
     {
@@ -37,6 +70,7 @@ export async function startApp(overrides: Partial<Config> = {}) {
       jwtExpiresIn: "1h",
       webhookSecret: WEBHOOK_SECRET,
       evalHooksEnabled: true,
+      riderOfflineAfterS: 60,
       ...overrides,
     },
     pool,
@@ -56,8 +90,11 @@ export async function startApp(overrides: Partial<Config> = {}) {
     return { status: response.statusCode, headers: response.headers, body: response.json() };
   };
 
-  const createActors = async (counts: { riders?: number; restaurants?: number; customers?: number }) => {
-    const { body } = await call("POST", "/api/eval/actors", undefined, { ...counts, near: NEAR });
+  const createActors = async (
+    counts: { riders?: number; restaurants?: number; customers?: number; rider_capacity?: number },
+    near: { lat: number; lng: number } = nextPoint(),
+  ) => {
+    const { body } = await call("POST", "/api/eval/actors", undefined, { ...counts, near });
     return body as Record<"riders" | "restaurants" | "customers", TestActor[]>;
   };
 

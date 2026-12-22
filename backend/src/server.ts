@@ -4,7 +4,7 @@ import { migrate } from "./db/migrate.ts";
 import { createPool } from "./db/pool.ts";
 
 const config = loadConfig();
-const pool = createPool(config.databaseUrl, config.databaseSsl);
+const pool = createPool(config.databaseUrl, { ssl: config.databaseSsl });
 const app = await buildApp(config, pool);
 
 // An idle connection can drop when the database restarts. Without a listener that would crash the process.

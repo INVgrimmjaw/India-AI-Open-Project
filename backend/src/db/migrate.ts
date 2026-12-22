@@ -31,7 +31,7 @@ export async function migrate(pool: Pool): Promise<string[]> {
 // Lets `npm run migrate` run this file directly.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (!process.env.DATABASE_URL) throw new Error("Missing environment variable DATABASE_URL. See .env.example.");
-  const pool = createPool(process.env.DATABASE_URL, process.env.DATABASE_SSL === "true");
+  const pool = createPool(process.env.DATABASE_URL, { ssl: process.env.DATABASE_SSL === "true" });
   try {
     const applied = await migrate(pool);
     console.log(applied.length ? `Applied: ${applied.join(", ")}` : "Database is up to date.");

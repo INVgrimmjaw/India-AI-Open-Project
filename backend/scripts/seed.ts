@@ -21,7 +21,7 @@ const accounts: Omit<NewAccount, "password">[] = [
   { role: "rider", name: "Demo Rider", email: "rider@tomato.example", capacity: 2 },
 ];
 
-const pool = createPool(DATABASE_URL, DATABASE_SSL === "true");
+const pool = createPool(DATABASE_URL, { ssl: DATABASE_SSL === "true" });
 try {
   await migrate(pool);
   for (const account of accounts) {

@@ -18,6 +18,11 @@ test("the eval hook returns the shape the brief asks for, with tokens that work"
   assert.equal(body.riders[0].capacity, 4);
   const me = await call("GET", "/api/auth/me", body.restaurants[0].token);
   assert.deepEqual([me.body.id, me.body.role], [body.restaurants[0].id, "restaurant"]);
+
+  // Riders start online where the test asked, so they can be offered orders before their first ping.
+  const rider = await call("GET", `/api/riders/${body.riders[0].id}`, body.riders[0].token);
+  assert.equal(rider.body.online, true);
+  assert.deepEqual(rider.body.location, NEAR);
 });
 
 test("the eval hook does not exist unless it is switched on", async () => {
@@ -38,6 +43,8 @@ test("the OpenAPI document lists every endpoint", async () => {
     "/api/orders/{id}",
     "/api/orders/{id}/status",
     "/api/payments/webhook",
+    "/api/riders/{id}",
+    "/api/riders/{id}/location",
     "/health",
   ]);
 });
