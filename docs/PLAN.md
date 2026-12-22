@@ -20,18 +20,18 @@ fixes found while the deployment is running.
 - [x] `POST /api/eval/actors` behind an env flag
 - [x] OpenAPI at `/docs`, tests, CI, README, ARCHITECTURE
 
-## Day 2
+## Day 2 (done)
 
-- [ ] `POST /api/riders/:id/location` with `{"lat", "lng"}`, the same field names the eval hook uses: one row per rider, overwritten in place, with a geospatial index
-- [ ] Riders silent for 60 seconds are treated as offline
-- [ ] Postgres job queue claimed with `FOR UPDATE SKIP LOCKED`; the job is written in the same transaction as READY
-- [ ] Dispatch worker: nearest available rider in radius, 30 second offer, then the next rider
-- [ ] `GET /api/riders/:id/offers` and `POST /api/riders/:id/offers/:offerId/accept`
-- [ ] Database constraints that make double assignment impossible, plus tests that race accepts, timeouts and capacity
+- [x] `POST /api/riders/:id/location` with `{"lat", "lng"}`: one unlogged row per rider, with a GiST index (`cube`, `earthdistance`)
+- [x] Riders silent for 60 seconds are treated as offline
+- [x] Postgres job queue claimed with `FOR UPDATE SKIP LOCKED`; the job is written in the same transaction as READY
+- [x] Dispatch worker: nearest available rider in radius, 30 second offer, then the next rider; also `npm run worker`
+- [x] `GET /api/riders/:id/offers`, accept, and decline
+- [x] Database constraints against double assignment and over-capacity, race tests, and a 100-rider, 300-order load test
 
 ## Day 3
 
-- [ ] `GET /api/orders/:id/track` over SSE, fed by Postgres `LISTEN/NOTIFY`
+- [ ] `GET /api/orders/:id/track` over SSE, fed by Postgres `LISTEN/NOTIFY`, which can also wake the dispatch worker
 - [ ] ETA recalculated on each location ping
 - [ ] `POST /api/support/ask` using Groq tool calls that read real order data, with a non-AI fallback
 - [ ] Delay reason classification for ops
