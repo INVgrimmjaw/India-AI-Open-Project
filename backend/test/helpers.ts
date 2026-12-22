@@ -76,8 +76,10 @@ export async function startApp(overrides: Partial<Config> = {}) {
   };
   const app = await buildApp(config, pool);
   // Not started: tests call dispatcher.drain() to run the worker at a moment they choose.
+  // It has its own connections, as in production.
+  const workerPool = createPool(databaseUrl, { max: config.dispatch.concurrency + 1, searchPath: `${SCHEMA},public` });
   const dispatcher = createDispatcher(
-    pool,
+    workerPool,
     { ...config.dispatch, offlineAfterS: config.riderOfflineAfterS },
     { info: () => {}, error: (details, message) => console.error(message, details) },
   );
@@ -85,6 +87,7 @@ export async function startApp(overrides: Partial<Config> = {}) {
     await dispatcher.stop();
     await app.close();
     await pool.end();
+    await workerPool.end();
   });
 
   const call = async (method: "GET" | "POST", url: string, token?: string, body?: object, headers = {}) => {

@@ -1,7 +1,7 @@
 export interface DispatchConfig {
   /** Run the dispatch worker inside the API process. Turn off when separate worker processes run it. */
   workerEnabled: boolean;
-  /** Worker loops in this process. */
+  /** Worker loops in this process. Each job mostly waits on the database, so loops overlap well. */
   concurrency: number;
   /** How long an idle loop waits before checking the queue again. */
   pollMs: number;
@@ -60,7 +60,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     riderOfflineAfterS: wholeNumber("RIDER_OFFLINE_AFTER_SECONDS", 60),
     dispatch: {
       workerEnabled: env.DISPATCH_WORKER_ENABLED !== "false",
-      concurrency: wholeNumber("DISPATCH_CONCURRENCY", 2),
+      concurrency: wholeNumber("DISPATCH_CONCURRENCY", 8),
       pollMs: wholeNumber("DISPATCH_POLL_MS", 250),
       radiusM: wholeNumber("DISPATCH_RADIUS_METRES", 5000),
       offerTimeoutS: wholeNumber("OFFER_TIMEOUT_SECONDS", 30),

@@ -16,7 +16,10 @@ if (applied.length > 0) app.log.info({ applied }, "migrations applied");
 
 await app.listen({ port: config.port, host: config.host });
 
-const dispatcher = createDispatcher(pool, { ...config.dispatch, offlineAfterS: config.riderOfflineAfterS }, app.log);
+// The worker gets its own connections, so a burst of API requests cannot hold up dispatch.
+const workerPool = createPool(config.databaseUrl, { ssl: config.databaseSsl, max: config.dispatch.concurrency + 1 });
+workerPool.on("error", (error) => app.log.error({ err: error }, "idle worker database connection failed"));
+const dispatcher = createDispatcher(workerPool, { ...config.dispatch, offlineAfterS: config.riderOfflineAfterS }, app.log);
 if (config.dispatch.workerEnabled) dispatcher.start();
 
 // Hosts send SIGTERM before replacing an instance. Finish the current jobs and requests, then close the pool.
@@ -26,5 +29,6 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
     await dispatcher.stop();
     await app.close();
     await pool.end();
+    await workerPool.end();
   });
 }

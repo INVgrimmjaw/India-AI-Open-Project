@@ -14,7 +14,7 @@ const write = (level: string) => (details: object, message: string) => {
 const log: Logger = { info: write("info"), error: write("error") };
 
 const config = loadConfig();
-const pool = createPool(config.databaseUrl, { ssl: config.databaseSsl });
+const pool = createPool(config.databaseUrl, { ssl: config.databaseSsl, max: config.dispatch.concurrency + 1 });
 pool.on("error", (error) => log.error({ err: error }, "idle database connection failed"));
 
 await migrate(pool);
