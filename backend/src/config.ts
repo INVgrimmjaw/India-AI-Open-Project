@@ -1,3 +1,18 @@
+export interface DispatchConfig {
+  /** Run the dispatch worker inside the API process. Turn off when separate worker processes run it. */
+  workerEnabled: boolean;
+  /** Worker loops in this process. */
+  concurrency: number;
+  /** How long an idle loop waits before checking the queue again. */
+  pollMs: number;
+  /** Only riders this close to the restaurant get offers. */
+  radiusM: number;
+  /** How long a rider has to accept an offer. */
+  offerTimeoutS: number;
+  /** How long to wait before looking again when no rider is free. */
+  retryS: number;
+}
+
 export interface Config {
   port: number;
   host: string;
@@ -9,6 +24,7 @@ export interface Config {
   webhookSecret: string;
   evalHooksEnabled: boolean;
   riderOfflineAfterS: number;
+  dispatch: DispatchConfig;
 }
 
 /** Reads settings from the environment. Throws at startup, not on the first request that needs one. */
@@ -42,5 +58,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     webhookSecret: required("PAYMENT_WEBHOOK_SECRET"),
     evalHooksEnabled: env.EVAL_HOOKS_ENABLED === "true",
     riderOfflineAfterS: wholeNumber("RIDER_OFFLINE_AFTER_SECONDS", 60),
+    dispatch: {
+      workerEnabled: env.DISPATCH_WORKER_ENABLED !== "false",
+      concurrency: wholeNumber("DISPATCH_CONCURRENCY", 2),
+      pollMs: wholeNumber("DISPATCH_POLL_MS", 250),
+      radiusM: wholeNumber("DISPATCH_RADIUS_METRES", 5000),
+      offerTimeoutS: wholeNumber("OFFER_TIMEOUT_SECONDS", 30),
+      retryS: wholeNumber("DISPATCH_RETRY_SECONDS", 2),
+    },
   };
 }

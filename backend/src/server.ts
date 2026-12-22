@@ -2,6 +2,7 @@ import { buildApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { migrate } from "./db/migrate.ts";
 import { createPool } from "./db/pool.ts";
+import { createDispatcher } from "./modules/dispatch/worker.ts";
 
 const config = loadConfig();
 const pool = createPool(config.databaseUrl, { ssl: config.databaseSsl });
@@ -15,10 +16,14 @@ if (applied.length > 0) app.log.info({ applied }, "migrations applied");
 
 await app.listen({ port: config.port, host: config.host });
 
-// Hosts send SIGTERM before replacing an instance. Finish the open requests, then close the pool.
+const dispatcher = createDispatcher(pool, { ...config.dispatch, offlineAfterS: config.riderOfflineAfterS }, app.log);
+if (config.dispatch.workerEnabled) dispatcher.start();
+
+// Hosts send SIGTERM before replacing an instance. Finish the current jobs and requests, then close the pool.
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.once(signal, async () => {
     app.log.info({ signal }, "shutting down");
+    await dispatcher.stop();
     await app.close();
     await pool.end();
   });

@@ -6,6 +6,7 @@ import type { Config } from "../src/config.ts";
 import { migrate } from "../src/db/migrate.ts";
 import { createPool } from "../src/db/pool.ts";
 import type { Role } from "../src/http/auth.ts";
+import { createDispatcher } from "../src/modules/dispatch/worker.ts";
 import { signPayload } from "../src/modules/payments/signature.ts";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
@@ -59,23 +60,29 @@ export async function startApp(overrides: Partial<Config> = {}) {
   await schemaReset;
   const pool = createPool(databaseUrl, { max: 20, searchPath: `${SCHEMA},public` });
   await migrate(pool);
-  const app = await buildApp(
-    {
-      port: 0,
-      host: "127.0.0.1",
-      logLevel: "silent",
-      databaseUrl,
-      databaseSsl: false,
-      jwtSecret: "test-jwt-secret-that-is-long-enough-123",
-      jwtExpiresIn: "1h",
-      webhookSecret: WEBHOOK_SECRET,
-      evalHooksEnabled: true,
-      riderOfflineAfterS: 60,
-      ...overrides,
-    },
+  const config: Config = {
+    port: 0,
+    host: "127.0.0.1",
+    logLevel: "silent",
+    databaseUrl,
+    databaseSsl: false,
+    jwtSecret: "test-jwt-secret-that-is-long-enough-123",
+    jwtExpiresIn: "1h",
+    webhookSecret: WEBHOOK_SECRET,
+    evalHooksEnabled: true,
+    riderOfflineAfterS: 60,
+    dispatch: { workerEnabled: false, concurrency: 4, pollMs: 10, radiusM: 5000, offerTimeoutS: 30, retryS: 1 },
+    ...overrides,
+  };
+  const app = await buildApp(config, pool);
+  // Not started: tests call dispatcher.drain() to run the worker at a moment they choose.
+  const dispatcher = createDispatcher(
     pool,
+    { ...config.dispatch, offlineAfterS: config.riderOfflineAfterS },
+    { info: () => {}, error: (details, message) => console.error(message, details) },
   );
   after(async () => {
+    await dispatcher.stop();
     await app.close();
     await pool.end();
   });
@@ -98,20 +105,67 @@ export async function startApp(overrides: Partial<Config> = {}) {
     return body as Record<"riders" | "restaurants" | "customers", TestActor[]>;
   };
 
+  const createAdmin = async (): Promise<TestActor> => {
+    const { rows } = await pool.query("INSERT INTO users (role, name) VALUES ('admin', 'Test Admin') RETURNING id");
+    return { id: rows[0].id, token: app.jwt.sign({ sub: rows[0].id, role: "admin" as Role }) };
+  };
+
+  /** Places an order, pays for it, and has the restaurant accept it and mark it READY. */
+  const readyOrder = async (customer: TestActor, restaurant: TestActor) => {
+    const placed = await call("POST", "/api/orders", customer.token, orderBody(restaurant.id), {
+      "idempotency-key": randomUUID(),
+    });
+    const order = placed.body as { id: string; total: number };
+    await sendWebhook(paymentEvent(order.id, order.total));
+    for (const status of ["ACCEPTED", "READY"]) {
+      const response = await call("POST", `/api/orders/${order.id}/status`, restaurant.token, { status });
+      if (response.status !== 200) throw new Error(`${status} failed: ${JSON.stringify(response.body)}`);
+    }
+    return order;
+  };
+
+  const offersOf = async (rider: TestActor) =>
+    (await call("GET", `/api/riders/${rider.id}/offers`, rider.token)).body.offers as {
+      offer_id: string;
+      order_id: string;
+      distance_m: number;
+    }[];
+  const accept = (rider: TestActor, offerId: string) =>
+    call("POST", `/api/riders/${rider.id}/offers/${offerId}/accept`, rider.token);
+
+  /**
+   * Checks the rule the database relies on: each rider's load equals the orders they hold plus the
+   * offers waiting for them, and never exceeds their capacity.
+   */
+  const riderLoads = async (riderIds: string[]) => {
+    const { rows } = await pool.query(
+      `SELECT r.id, r.load, r.capacity,
+              (SELECT count(*)::int FROM orders o WHERE o.rider_id = r.id AND o.status IN ('READY', 'PICKED_UP'))
+            + (SELECT count(*)::int FROM offers f WHERE f.rider_id = r.id AND f.status = 'PENDING') AS held
+       FROM riders r WHERE r.id = ANY($1)`,
+      [riderIds],
+    );
+    return rows as { id: string; load: number; capacity: number; held: number }[];
+  };
+
   /** One customer, restaurant, rider and admin, plus a placed order worth 250.50. */
   const scenario = async () => {
     const actors = await createActors({ riders: 1, restaurants: 1, customers: 1 });
     const [customer, restaurant, rider] = [actors.customers[0]!, actors.restaurants[0]!, actors.riders[0]!];
-    const { rows } = await pool.query("INSERT INTO users (role, name) VALUES ('admin', 'Test Admin') RETURNING id");
-    const admin = { id: rows[0].id as string, token: app.jwt.sign({ sub: rows[0].id, role: "admin" as Role }) };
+    const admin = await createAdmin();
     const body = orderBody(restaurant.id);
     const placed = await call("POST", "/api/orders", customer.token, body, { "idempotency-key": randomUUID() });
     const order = placed.body as { id: string; status: string; total: number };
 
     const setStatus = (token: string, status: string, reason?: string) =>
       call("POST", `/api/orders/${order.id}/status`, token, { status, ...(reason ? { reason } : {}) });
-    // Assigning riders is the dispatch worker's job (day 2), so tests write the column directly.
-    const assignRider = () => pool.query("UPDATE orders SET rider_id = $2 WHERE id = $1", [order.id, rider.id]);
+    /** Runs the dispatch worker and has the scenario's rider accept the offer. The order must be READY. */
+    const assignRider = async () => {
+      await dispatcher.drain();
+      const offer = (await offersOf(rider)).find((candidate) => candidate.order_id === order.id);
+      if (!offer) throw new Error("The rider was not offered the order.");
+      return accept(rider, offer.offer_id);
+    };
     const pay = (event: PaymentEvent = {}) => sendWebhook(paymentEvent(order.id, order.total, event));
     return { customer, restaurant, rider, admin, order, setStatus, assignRider, pay };
   };
@@ -127,7 +181,20 @@ export async function startApp(overrides: Partial<Config> = {}) {
     return { status: response.statusCode, body: response.json() };
   };
 
-  return { app, pool, call, createActors, scenario, sendWebhook };
+  return {
+    app,
+    pool,
+    call,
+    dispatcher,
+    createActors,
+    createAdmin,
+    readyOrder,
+    offersOf,
+    accept,
+    riderLoads,
+    scenario,
+    sendWebhook,
+  };
 }
 
 export function orderBody(restaurantId: string) {

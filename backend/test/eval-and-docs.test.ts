@@ -45,6 +45,9 @@ test("the OpenAPI document lists every endpoint", async () => {
     "/api/payments/webhook",
     "/api/riders/{id}",
     "/api/riders/{id}/location",
+    "/api/riders/{id}/offers",
+    "/api/riders/{id}/offers/{offerId}/accept",
+    "/api/riders/{id}/offers/{offerId}/decline",
     "/health",
   ]);
 });

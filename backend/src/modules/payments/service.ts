@@ -1,7 +1,8 @@
 import { withTransaction, type Pool } from "../../db/pool.ts";
 import { AppError } from "../../http/errors.ts";
 import { toPaise, toRupees } from "../orders/money.ts";
-import { lockOrder, recordEvent } from "../orders/service.ts";
+import { recordEvent } from "../orders/history.ts";
+import { lockOrder } from "../orders/service.ts";
 
 export interface PaymentSucceeded {
   id: string;

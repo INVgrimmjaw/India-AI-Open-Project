@@ -16,14 +16,14 @@ test("an order goes from PLACED to DELIVERED and keeps its history", async () =>
   assert.equal((await pay()).status, 200);
   assert.equal((await setStatus(restaurant.token, "ACCEPTED")).status, 200);
   assert.equal((await setStatus(restaurant.token, "READY")).status, 200);
-  await assignRider();
+  assert.equal((await assignRider()).status, 200);
   assert.equal((await setStatus(rider.token, "PICKED_UP")).status, 200);
   assert.equal((await setStatus(rider.token, "DELIVERED")).body.status, "DELIVERED");
 
   const { body } = await call("GET", `/api/orders/${order.id}`, customer.token);
   assert.deepEqual(
     body.history.map((entry: { type: string; to_status: string | null }) => entry.to_status ?? entry.type),
-    ["PLACED", "PAYMENT_PAID", "ACCEPTED", "READY", "PICKED_UP", "DELIVERED"],
+    ["PLACED", "PAYMENT_PAID", "ACCEPTED", "READY", "OFFER_SENT", "RIDER_ASSIGNED", "PICKED_UP", "DELIVERED"],
   );
 });
 

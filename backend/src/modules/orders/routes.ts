@@ -22,7 +22,7 @@ const Item = Type.Object({
   price: Type.Number({ exclusiveMinimum: 0, maximum: 100_000, description: "Rupees for one unit" }),
 });
 
-const Order = Type.Object({
+export const Order = Type.Object({
   id: Uuid,
   status: Status,
   total: Type.Number({ description: "Rupees" }),
@@ -45,6 +45,7 @@ const OrderWithHistory = Type.Object({
       to_status: TextOrNull,
       actor_role: Type.String(),
       reason: TextOrNull,
+      details: Type.Union([Type.Record(Type.String(), Type.Unknown()), Type.Null()]),
       at: Type.String(),
     }),
   ),

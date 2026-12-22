@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import { withTransaction, type Pool } from "../../db/pool.ts";
-import type { Actor, Role } from "../../http/auth.ts";
+import type { Actor } from "../../http/auth.ts";
 import { AppError, forbidden, notFound } from "../../http/errors.ts";
+import { enqueueDispatch, releaseRider, withdrawFromDispatch } from "../dispatch/offers.ts";
+import { recordEvent } from "./history.ts";
 import { toPaise, toRupees } from "./money.ts";
 import { assertTransition, canAccess, type OrderState, type OrderStatus } from "./state-machine.ts";
 
@@ -36,6 +38,7 @@ export interface HistoryEntry {
   to_status: string | null;
   actor_role: string;
   reason: string | null;
+  details: Record<string, unknown> | null;
   created_at: Date;
 }
 
@@ -54,24 +57,6 @@ export function toOrderJson(row: OrderRow) {
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };
-}
-
-interface OrderEvent {
-  orderId: string;
-  type: string;
-  from?: OrderStatus;
-  to?: OrderStatus;
-  actorId?: string;
-  actorRole: Role | "system";
-  reason?: string;
-}
-
-export async function recordEvent(tx: PoolClient, event: OrderEvent): Promise<void> {
-  await tx.query(
-    `INSERT INTO order_events (order_id, type, from_status, to_status, actor_id, actor_role, reason)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [event.orderId, event.type, event.from, event.to, event.actorId, event.actorRole, event.reason],
-  );
 }
 
 /** Reads an order and holds its row lock until the transaction ends, so changes to it happen one at a time. */
@@ -163,6 +148,11 @@ export async function changeStatus(
       actorRole: actor.role,
       reason,
     });
+
+    // Dispatch work commits with the status change or not at all, so no READY order is ever missed.
+    if (to === "READY") await enqueueDispatch(tx, orderId);
+    if (to === "CANCELLED" && order.status === "READY") await withdrawFromDispatch(tx, order);
+    if (to === "DELIVERED" && order.rider_id) await releaseRider(tx, order.rider_id);
     return rows[0]!;
   });
 }
@@ -174,7 +164,7 @@ export async function getOrder(pool: Pool, id: string, actor: Actor) {
   if (!canAccess(order, actor)) throw forbidden("This order belongs to someone else.");
 
   const history = await pool.query<HistoryEntry>(
-    `SELECT type, from_status, to_status, actor_role, reason, created_at
+    `SELECT type, from_status, to_status, actor_role, reason, details, created_at
      FROM order_events WHERE order_id = $1 ORDER BY id`,
     [id],
   );

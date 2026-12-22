@@ -56,7 +56,11 @@ export async function buildApp(config: Config, pool: Pool) {
 
   await app.register(authRoutes, { pool });
   await app.register(orderRoutes, { pool });
-  await app.register(riderRoutes, { pool, offlineAfterS: config.riderOfflineAfterS });
+  await app.register(riderRoutes, {
+    pool,
+    offlineAfterS: config.riderOfflineAfterS,
+    offerTimeoutS: config.dispatch.offerTimeoutS,
+  });
   await app.register(paymentRoutes, { pool, webhookSecret: config.webhookSecret });
   if (config.evalHooksEnabled) await app.register(evalRoutes, { pool });
 
