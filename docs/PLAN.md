@@ -29,13 +29,18 @@ fixes found while the deployment is running.
 - [x] `GET /api/riders/:id/offers`, accept, and decline
 - [x] Database constraints against double assignment and over-capacity, race tests, and a 100-rider, 300-order load test
 
-## Day 3
+## Day 3 (done, except the first deployment)
 
-- [ ] `GET /api/orders/:id/track` over SSE, fed by Postgres `LISTEN/NOTIFY`, which can also wake the dispatch worker
-- [ ] ETA recalculated on each location ping
-- [ ] `POST /api/support/ask` using Groq tool calls that read real order data, with a non-AI fallback
-- [ ] Delay reason classification for ops
-- [ ] Deploy the API and database, and check that both stay up until 31 Jan
+- [x] `GET /api/orders/:id/track` over SSE, fed by Postgres `LISTEN/NOTIFY`, which also wakes the dispatch worker
+- [x] ETA recalculated from the rider's latest position, checked every second while someone is following
+- [x] `POST /api/support/ask` using Groq tool calls that read real order data, a check on every answer, and a
+      non-AI fallback
+- [x] Delay reason classification for ops: `GET /api/ops/delays`
+- [x] Dockerfile for the API, tested by installing and running it as the image would
+- [x] Deploy script for Google Cloud in asia-south1 (Mumbai): Cloud Run for the API, worker and SSE, with CPU
+      always on and one warm instance; Cloud SQL for PostgreSQL; secrets in Secret Manager
+- [ ] First deployment. Waiting for a Google Cloud project with billing, the gcloud CLI and a Groq key
+- [ ] Check that the live URL works in a private window, and that both stay up until 31 Jan
 
 ## Day 4
 
