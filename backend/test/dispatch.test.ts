@@ -324,3 +324,24 @@ test("parallel workers and riders never double-assign an order or exceed a rider
   await assertLoadsMatch(actors.riders);
   assert.ok((await riderLoads(actors.riders.map((rider) => rider.id))).every((rider) => rider.load === 0));
 });
+
+test("a READY order wakes an idle worker at once, without waiting for its next poll", async () => {
+  // A worker that polls only once a minute: only the notification sent with READY can wake it in time.
+  const slow = await startApp({
+    dispatch: { workerEnabled: false, concurrency: 1, pollMs: 60_000, radiusM: 5000, offerTimeoutS: 30, retryS: 1 },
+  });
+  const actors = await slow.createActors({ riders: 1, restaurants: 1, customers: 1 });
+  const rider = actors.riders[0]!;
+  slow.dispatcher.start();
+  await sleep(200); // The loop finds nothing and goes idle.
+
+  const readyAt = Date.now();
+  const order = await slow.readyOrder(actors.customers[0]!, actors.restaurants[0]!);
+  let offered = false;
+  while (!offered && Date.now() - readyAt < 3000) {
+    offered = (await slow.offersOf(rider)).some((offer) => offer.order_id === order.id);
+    if (!offered) await sleep(20);
+  }
+  assert.ok(offered, "no offer within 3 seconds, so the worker was not woken");
+  await slow.dispatcher.stop();
+});

@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { CHANNELS } from "../../db/listener.ts";
 import type { Actor } from "../../http/auth.ts";
 import { recordEvent } from "../orders/history.ts";
 
@@ -8,9 +9,20 @@ export interface OpenOffer {
   rider_id: string;
 }
 
-/** Queues an order for the dispatch worker. Called in the transaction that makes the order READY. */
+const WAKE_WORKER = `SELECT pg_notify('${CHANNELS.dispatchWake}', '')`;
+
+/**
+ * Queues an order for the dispatch worker. Called in the transaction that makes the order READY.
+ * The notification wakes an idle worker loop when this commits, instead of at its next poll.
+ */
 export async function enqueueDispatch(tx: PoolClient, orderId: string): Promise<void> {
-  await tx.query("INSERT INTO dispatch_jobs (order_id) VALUES ($1) ON CONFLICT (order_id) DO NOTHING", [orderId]);
+  await tx.query(
+    `WITH queued AS (
+       INSERT INTO dispatch_jobs (order_id) VALUES ($1) ON CONFLICT (order_id) DO NOTHING RETURNING order_id
+     )
+     ${WAKE_WORKER} FROM queued`,
+    [orderId],
+  );
 }
 
 // While the worker handles an order, it holds the job row's lock and then takes the order's lock.
@@ -21,7 +33,11 @@ const FREE_JOB = "SELECT order_id FROM dispatch_jobs WHERE order_id = $1 FOR UPD
 
 /** Asks the worker to look at the order again now, for example after a rider declines. */
 export async function makeJobDue(tx: PoolClient, orderId: string): Promise<void> {
-  await tx.query(`UPDATE dispatch_jobs SET run_at = now() WHERE order_id IN (${FREE_JOB})`, [orderId]);
+  await tx.query(
+    `WITH due AS (UPDATE dispatch_jobs SET run_at = now() WHERE order_id IN (${FREE_JOB}) RETURNING order_id)
+     ${WAKE_WORKER} FROM due`,
+    [orderId],
+  );
 }
 
 export async function removeJob(tx: PoolClient, orderId: string): Promise<void> {

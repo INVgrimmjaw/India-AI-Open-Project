@@ -39,15 +39,18 @@ test("the OpenAPI document lists every endpoint", async () => {
     "/api/auth/me",
     "/api/auth/register",
     "/api/eval/actors",
+    "/api/ops/delays",
     "/api/orders",
     "/api/orders/{id}",
     "/api/orders/{id}/status",
+    "/api/orders/{id}/track",
     "/api/payments/webhook",
     "/api/riders/{id}",
     "/api/riders/{id}/location",
     "/api/riders/{id}/offers",
     "/api/riders/{id}/offers/{offerId}/accept",
     "/api/riders/{id}/offers/{offerId}/decline",
+    "/api/support/ask",
     "/health",
   ]);
 });

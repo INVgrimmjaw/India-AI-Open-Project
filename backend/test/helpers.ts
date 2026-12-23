@@ -3,6 +3,7 @@ import { basename } from "node:path";
 import { after } from "node:test";
 import { buildApp } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
+import { CHANNELS } from "../src/db/listener.ts";
 import { migrate } from "../src/db/migrate.ts";
 import { createPool } from "../src/db/pool.ts";
 import type { Role } from "../src/http/auth.ts";
@@ -66,29 +67,42 @@ export async function startApp(overrides: Partial<Config> = {}) {
     logLevel: "silent",
     databaseUrl,
     databaseSsl: false,
+    databasePoolSize: 20,
     jwtSecret: "test-jwt-secret-that-is-long-enough-123",
     jwtExpiresIn: "1h",
     webhookSecret: WEBHOOK_SECRET,
     evalHooksEnabled: true,
     riderOfflineAfterS: 60,
+    trackingPollMs: 50,
     dispatch: { workerEnabled: false, concurrency: 4, pollMs: 10, radiusM: 5000, offerTimeoutS: 30, retryS: 1 },
+    // No key: support answers by rules unless a test points it at a fake Groq server.
+    groq: { model: "test-model", baseUrl: "http://127.0.0.1:9", timeoutMs: 2000 },
     ...overrides,
   };
-  const app = await buildApp(config, pool);
+  const { app, listener, hub } = await buildApp(config, pool);
   // Not started: tests call dispatcher.drain() to run the worker at a moment they choose.
   // It has its own connections, as in production.
   const workerPool = createPool(databaseUrl, { max: config.dispatch.concurrency + 1, searchPath: `${SCHEMA},public` });
   const dispatcher = createDispatcher(
     workerPool,
     { ...config.dispatch, offlineAfterS: config.riderOfflineAfterS },
-    { info: () => {}, error: (details, message) => console.error(message, details) },
+    { info: () => {}, warn: () => {}, error: (details, message) => console.error(message, details) },
   );
+  listener.on(CHANNELS.dispatchWake, () => dispatcher.wake());
+  await app.ready();
   after(async () => {
     await dispatcher.stop();
     await app.close();
     await pool.end();
     await workerPool.end();
   });
+
+  /** Opens a real port, for tests that read a stream. Returns the base URL. */
+  let baseUrl: string | undefined;
+  const listen = async () => {
+    baseUrl ??= await app.listen({ port: 0, host: "127.0.0.1" });
+    return baseUrl;
+  };
 
   const call = async (method: "GET" | "POST", url: string, token?: string, body?: object, headers = {}) => {
     const response = await app.inject({
@@ -187,6 +201,9 @@ export async function startApp(overrides: Partial<Config> = {}) {
   return {
     app,
     pool,
+    hub,
+    config,
+    listen,
     call,
     dispatcher,
     createActors,
@@ -197,6 +214,88 @@ export async function startApp(overrides: Partial<Config> = {}) {
     riderLoads,
     scenario,
     sendWebhook,
+  };
+}
+
+export interface StreamEvent {
+  id?: string;
+  type: string;
+  status: string;
+  rider: { id: string; location: { lat: number; lng: number } | null; online: boolean } | null;
+  eta: { stage: string; arrives_at: string | null; seconds: number | null; distance_m: number | null };
+  [key: string]: unknown;
+}
+
+/** Opens a Server-Sent Events stream with fetch, the way a browser client would, and parses its events. */
+export async function openStream(url: string, token?: string, headers: Record<string, string> = {}) {
+  const controller = new AbortController();
+  const response = await fetch(url, {
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
+    signal: controller.signal,
+  });
+  const events: StreamEvent[] = [];
+  const comments: string[] = [];
+  let wake: () => void = () => {};
+  let ended = false;
+  const done = (async () => {
+    if (response.status !== 200 || !response.body) return;
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      for await (const chunk of response.body) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let end: number;
+        while ((end = buffer.indexOf("\n\n")) >= 0) {
+          const lines = buffer.slice(0, end).split("\n");
+          buffer = buffer.slice(end + 2);
+          const data = lines.filter((line) => line.startsWith("data: ")).map((line) => line.slice(6));
+          const id = lines.find((line) => line.startsWith("id: "))?.slice(4);
+          if (data.length) events.push({ ...(JSON.parse(data.join("\n")) as StreamEvent), ...(id ? { id } : {}) });
+          comments.push(...lines.filter((line) => line.startsWith(":")));
+          wake();
+        }
+      }
+    } catch {
+      // Aborted by close().
+    } finally {
+      ended = true;
+      wake();
+    }
+  })();
+
+  let cursor = 0;
+  /** The next event that matches, waiting for it if needed. Events before it are skipped. */
+  const seen = () => JSON.stringify(events.map((event) => [event.type, event.status]));
+  const next = async (match: (event: StreamEvent) => boolean = () => true, timeoutMs = 5000): Promise<StreamEvent> => {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      while (cursor < events.length) {
+        const event = events[cursor++]!;
+        if (match(event)) return event;
+      }
+      if (ended) throw new Error(`Stream ended. Events: ${seen()}`);
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error(`No matching event. Events: ${seen()}`);
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, left);
+        wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
+  };
+
+  return {
+    status: response.status,
+    headers: response.headers,
+    body: response.status === 200 ? null : await response.json().catch(() => null),
+    events,
+    comments,
+    next,
+    /** Resolves when the server ends the stream. */
+    ended: () => done,
+    close: () => controller.abort(),
   };
 }
 

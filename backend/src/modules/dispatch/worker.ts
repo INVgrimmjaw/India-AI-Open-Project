@@ -2,17 +2,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { PoolClient } from "pg";
 import type { DispatchConfig } from "../../config.ts";
 import { withTransaction, type Pool } from "../../db/pool.ts";
+import type { Logger } from "../../logger.ts";
 import { recordEvent } from "../orders/history.ts";
 import { closeOffer, type OpenOffer } from "./offers.ts";
 
 export interface DispatchSettings extends Omit<DispatchConfig, "workerEnabled"> {
   /** A rider whose last ping is older than this is offline. */
   offlineAfterS: number;
-}
-
-export interface Logger {
-  info(details: object, message: string): void;
-  error(details: object, message: string): void;
 }
 
 /** A rider who declined an order or let its offer run out is not offered that order again for this long. */
@@ -134,6 +130,21 @@ async function dispatchOrder(tx: PoolClient, job: Job, settings: DispatchSetting
 export function createDispatcher(pool: Pool, settings: DispatchSettings, log: Logger) {
   let running = false;
   let loops: Promise<void>[] = [];
+  const sleepers: (() => void)[] = [];
+
+  /** Waits for the poll interval, or less if wake() is called. */
+  function idle(): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        const index = sleepers.indexOf(done);
+        if (index >= 0) sleepers.splice(index, 1);
+        resolve();
+      };
+      const timer = setTimeout(done, settings.pollMs);
+      sleepers.push(done);
+    });
+  }
 
   /** Handles one due job, if there is one. Returns false when nothing is due. */
   async function processNext(): Promise<boolean> {
@@ -171,7 +182,7 @@ export function createDispatcher(pool: Pool, settings: DispatchSettings, log: Lo
   async function loop(): Promise<void> {
     while (running) {
       try {
-        if (!(await processNext())) await sleep(settings.pollMs);
+        if (!(await processNext())) await idle();
       } catch (error) {
         log.error({ err: error }, "dispatch worker error");
         await sleep(settings.pollMs);
@@ -181,6 +192,15 @@ export function createDispatcher(pool: Pool, settings: DispatchSettings, log: Lo
 
   return {
     processNext,
+
+    /**
+     * Wakes one idle loop. Called for each dispatch notification: one new job needs one loop, and
+     * a loop that finds work keeps going without sleeping. Jobs that fall due by time alone, such
+     * as an offer running out, are still found by polling.
+     */
+    wake(): void {
+      sleepers[0]?.();
+    },
 
     /** Handles every job that is due now. Used by tests and scripts. */
     async drain(): Promise<number> {
@@ -199,6 +219,7 @@ export function createDispatcher(pool: Pool, settings: DispatchSettings, log: Lo
     /** Lets each loop finish the job it is on, then returns. */
     async stop(): Promise<void> {
       running = false;
+      for (const wakeUp of [...sleepers]) wakeUp();
       await Promise.all(loops);
       loops = [];
     },

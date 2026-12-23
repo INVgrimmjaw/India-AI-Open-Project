@@ -32,6 +32,7 @@ export const Order = Type.Object({
   rider_id: TextOrNull,
   items: Type.Array(Item),
   drop: Type.Object({ lat: Type.Number(), lng: Type.Number(), address: TextOrNull }),
+  promised_at: Type.String({ description: "The delivery time given when the order was placed" }),
   created_at: Type.String(),
   updated_at: Type.String(),
 });

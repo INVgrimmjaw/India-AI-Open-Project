@@ -4,6 +4,7 @@ import { withTransaction, type Pool } from "../../db/pool.ts";
 import type { Actor } from "../../http/auth.ts";
 import { AppError, forbidden, notFound } from "../../http/errors.ts";
 import { enqueueDispatch, releaseRider, withdrawFromDispatch } from "../dispatch/offers.ts";
+import { promiseDelayS } from "../tracking/eta.ts";
 import { recordEvent } from "./history.ts";
 import { toPaise, toRupees } from "./money.ts";
 import { assertTransition, canAccess, type OrderState, type OrderStatus } from "./state-machine.ts";
@@ -28,6 +29,7 @@ export interface OrderRow extends OrderState {
   drop_lng: number;
   drop_address: string | null;
   request_hash: string;
+  promised_at: Date;
   created_at: Date;
   updated_at: Date;
 }
@@ -54,6 +56,7 @@ export function toOrderJson(row: OrderRow) {
     rider_id: row.rider_id,
     items: row.items,
     drop: { lat: row.drop_lat, lng: row.drop_lng, address: row.drop_address },
+    promised_at: row.promised_at.toISOString(),
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };
@@ -80,18 +83,23 @@ export async function createOrder(pool: Pool, customerId: string, key: string, i
   const totalPaise = items.reduce((sum, item) => sum + toPaise(item.price) * item.quantity, 0);
 
   return withTransaction(pool, async (tx) => {
-    const restaurant = await tx.query("SELECT 1 FROM restaurants WHERE id = $1", [input.restaurant_id]);
-    if (restaurant.rowCount === 0) throw notFound("Restaurant not found.");
+    const restaurant = await tx.query<{ lat: number; lng: number }>("SELECT lat, lng FROM restaurants WHERE id = $1", [
+      input.restaurant_id,
+    ]);
+    if (!restaurant.rows[0]) throw notFound("Restaurant not found.");
+    // The first ETA, fixed now. Lateness is measured against it.
+    const promiseS = promiseDelayS(restaurant.rows[0], { lat, lng });
 
     // If two retries race, the unique constraint lets one insert through. The other waits here for it
     // to commit, inserts nothing, and then finds the committed order below.
     const inserted = await tx.query<OrderRow>(
       `INSERT INTO orders (customer_id, restaurant_id, items, total_paise, drop_lat, drop_lng, drop_address,
-                           idempotency_key, request_hash)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                           idempotency_key, request_hash, promised_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(secs => $10))
        ON CONFLICT (customer_id, idempotency_key) DO NOTHING
        RETURNING *`,
-      [customerId, input.restaurant_id, JSON.stringify(items), totalPaise, lat, lng, address, key, requestHash],
+      [customerId, input.restaurant_id, JSON.stringify(items), totalPaise, lat, lng, address, key, requestHash,
+        promiseS],
     );
     const order = inserted.rows[0];
     if (order) {

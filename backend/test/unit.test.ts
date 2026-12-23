@@ -88,3 +88,23 @@ test("the app refuses to start with missing or weak settings, and the eval hook 
   assert.throws(() => loadConfig({ ...env, JWT_SECRET: "short" }), /at least 32/);
   assert.throws(() => loadConfig({ ...env, PAYMENT_WEBHOOK_SECRET: "" }), /PAYMENT_WEBHOOK_SECRET/);
 });
+
+test("without a Groq key support runs on rules, a short seed password is refused, and sizes must be whole", () => {
+  const env = { DATABASE_URL: "postgres://x", JWT_SECRET: "x".repeat(32), PAYMENT_WEBHOOK_SECRET: "s" };
+  const config = loadConfig(env);
+  assert.equal(config.groq.apiKey, undefined);
+  assert.equal(config.groq.model, "openai/gpt-oss-120b");
+  assert.equal(config.groq.baseUrl, "https://api.groq.com/openai/v1");
+  assert.equal(config.seedPassword, undefined);
+  assert.equal(config.databasePoolSize, 10);
+  assert.equal(config.trackingPollMs, 1000);
+
+  const set = loadConfig({ ...env, GROQ_API_KEY: "k", GROQ_BASE_URL: "http://localhost:9/v1//", SEED_PASSWORD: "longenough" });
+  assert.equal(set.groq.apiKey, "k");
+  assert.equal(set.groq.baseUrl, "http://localhost:9/v1");
+  assert.equal(set.seedPassword, "longenough");
+
+  assert.throws(() => loadConfig({ ...env, SEED_PASSWORD: "short" }), /SEED_PASSWORD/);
+  assert.throws(() => loadConfig({ ...env, DATABASE_POOL_SIZE: "2.5" }), /DATABASE_POOL_SIZE/);
+  assert.throws(() => loadConfig({ ...env, TRACKING_POLL_MS: "-1" }), /TRACKING_POLL_MS/);
+});
