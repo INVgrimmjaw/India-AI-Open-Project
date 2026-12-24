@@ -3,37 +3,44 @@
 Tomato Live is one Node.js deployable with separate modules, backed by one PostgreSQL database. The dispatch
 worker runs inside the API process by default, and can also run as separate processes. PostgreSQL `LISTEN/NOTIFY`
 carries order changes to the tracking streams and wakes the dispatch worker, so API instances need no other
-shared service. The React frontend and the simulator are planned for day 4.
+shared service. The same process serves the built React app, so the whole product is one URL. A simulator
+script drives the full flow over HTTP, the way the evaluation does.
 
 ## Components
 
 ```mermaid
 flowchart LR
-  client[Customer, restaurant,<br/>admin]
-  rider[Rider app]
+  client[React app: customer,<br/>restaurant, admin]
+  rider[React rider screen<br/>or simulator]
   provider[Payment provider]
   subgraph api[API process]
+    web[Static files<br/>built React app]
     auth[Auth]
-    orders[Orders]
-    payments[Payments]
+    orders[Orders and<br/>restaurants]
+    payments[Payments and<br/>demo checkout]
     riders[Rider locations<br/>and offers]
     worker[Dispatch worker<br/>8 loops]
     listener[Listener<br/>one connection]
     tracking[Tracking hub<br/>SSE streams]
     support[AI support]
+    ops[Ops views<br/>delays, surge]
   end
   db[(PostgreSQL)]
   groq[Groq API]
 
+  client -->|loads the app| web
   client -->|register, login| auth
-  client -->|place, change status| orders
+  client -->|list restaurants, place,<br/>change status| orders
+  client -->|demo: pay now| payments
   provider -->|signed webhook| payments
-  rider -->|ping every 5 s,<br/>accept, decline| riders
+  rider -->|ping, accept, decline| riders
   auth --> db
   orders -->|READY writes a job| db
   payments --> db
   riders --> db
-  worker -->|claims jobs with<br/>SKIP LOCKED| db
+  worker -->|claims jobs with SKIP LOCKED;<br/>shared ride, else nearest rider| db
+  client -->|admin| ops
+  ops --> db
   db -.->|NOTIFY on commit| listener
   listener -->|order changed| tracking
   listener -->|job due| worker
@@ -52,18 +59,25 @@ flowchart LR
 | `config.ts` | Reads and checks environment variables at startup |
 | `logger.ts` | JSON log lines for the worker process |
 | `db/` | Connection pools, transaction helper, migration runner, and the `LISTEN` connection |
-| `http/` | Error format, token and role checks, shared schemas |
+| `http/` | Error format, token and role checks, shared schemas, rate limits (`rate-limit.ts`) |
 | `modules/auth` | Accounts, passwords (scrypt), tokens, the demo logins |
 | `modules/orders` | State machine, idempotent creation, history |
-| `modules/payments` | Webhook signature, applying payments once |
+| `modules/payments` | Webhook signature, applying payments once; the demo checkout, which signs an event and sends it to the webhook |
 | `modules/riders` | Location pings, rider status, listing, accepting and declining offers |
-| `modules/dispatch` | The queue, the worker, and the rules for rider slots |
+| `modules/restaurants` | The restaurant list, nearest first |
+| `modules/dispatch` | The queue, the worker, the rules for rider slots, shared rides, the demand measure for surge (`demand.ts`), and the ops surge view |
 | `modules/tracking` | The facts query, the ETA model, the tracking hub and the SSE route |
 | `modules/support` | Delay rules, the Groq client, the support tools, the answer check, the ops delay list |
 | `modules/eval` | Test hook, registered only when enabled |
 
 In each module, `routes.ts` handles HTTP and the other files handle rules and SQL. The order state machine is a
 pure function with no database access, so all 144 combinations of from, to and role are tested directly.
+
+| Path outside `backend/src` | Responsibility |
+| --- | --- |
+| `backend/scripts/simulate.ts` | The simulator: restaurants, customers and moving riders driven over HTTP, then a check of every order |
+| `frontend/` | The React app: one screen for each role |
+| `Dockerfile` | Builds the React app and the API into one image |
 
 ## Data model
 
@@ -105,7 +119,9 @@ erDiagram
   offers { uuid id PK
     text status
     int distance_m
-    timestamptz expires_at }
+    timestamptz expires_at
+    uuid batched_with FK
+    bool surge }
   dispatch_jobs { uuid order_id PK
     timestamptz run_at
     text last_outcome }
@@ -126,6 +142,8 @@ erDiagram
 - `order_events` is the order's timeline: status changes, payments, offers sent, expired and declined, and waits
   for a free rider. The ETA, the delay rules and AI support all read it, and every insert sends a notification.
 - `orders.promised_at` is the first ETA, saved when the order is placed. Lateness is measured against it.
+- `offers.batched_with` is set when the offer is a shared ride: it names the order the rider already carries.
+  `offers.surge` records whether the area was in surge when the offer was made.
 
 ## Dispatch
 
@@ -140,7 +158,8 @@ sequenceDiagram
   API->>DB: order READY + dispatch job + NOTIFY, one transaction
   DB-->>W: on commit: wake one idle loop
   W->>DB: claim a due job (FOR UPDATE SKIP LOCKED)
-  W->>DB: lock order, take nearest free rider's slot, insert offer (30 s), job due at expiry
+  W->>DB: lock order, measure demand, take a slot: shared ride first, else nearest rider
+  W->>DB: insert offer (30 s), job due at expiry
   Rd->>API: GET offers
   Rd->>API: accept
   API->>DB: lock order, offer still open by DB clock? assign rider
@@ -153,9 +172,11 @@ sequenceDiagram
    none waits for another. Loops and processes can be added freely. Queueing a job, or making one due at once
    after a decline or a late accept, sends a `NOTIFY` that wakes one idle loop. Idle loops still check every
    250 ms, which covers jobs that come due on their own, like expired offers, and a lost listener connection.
-3. **Choosing a rider.** One statement finds the nearest online rider within 5 km of the restaurant who has a free
-   slot and was not offered this order in the last 2 minutes, then raises their `load`. The GiST index answers the
-   radius filter and the nearest-first ordering together.
+3. **Choosing a rider.** First, a shared ride: a rider who already carries a READY order from the same restaurant,
+   going the same way (see [Batching and surge](#batching-and-surge)). Otherwise, one statement finds the nearest
+   online rider within 5 km of the restaurant who has a free slot and was not offered this order in the last 2
+   minutes, then raises their `load`. The GiST index answers the radius filter and the nearest-first ordering
+   together.
 4. **Waiting.** The job's next run is set to the offer's deadline. If the rider declines, the job is due at once.
 5. **No rider free.** The job is retried every 2 seconds. The history notes the wait once.
 
@@ -206,6 +227,95 @@ repeated event changes nothing. The amount must equal the order total.
 **Deadlocks.** The worker holds a job row, then takes the order lock. Code that already holds an order lock
 changes job rows only through `SKIP LOCKED`, so it never waits for the worker. Rider rows are locked last
 everywhere.
+
+## Batching and surge
+
+**Shared rides.** A rider can carry 2 orders. When a second order from the same restaurant goes the same way as
+one a rider has already accepted, the worker offers it to that rider before looking for the nearest one. The
+rider must:
+
+- hold an assigned order from the same restaurant that is still READY, so they have not left with it yet;
+- have a free slot, have pinged in the last 60 seconds, and not have been offered this order in the last 2 minutes;
+- be taking the first order to a drop within 2 km of the new order's drop (`BATCH_DROP_RADIUS_METRES`). When
+  several riders qualify, the closest pair of drops wins.
+
+The offer carries `batched_with`, and the rider screen shows it as a shared ride. It is accepted or declined like
+any other offer, and a decline or a timeout falls back to the usual rules. The rider screen and the simulator
+collect every READY order from the restaurant in one stop, then deliver the nearest drop first.
+
+A shared ride uses the same slot rules as any offer. The statement locks the rider row with `SKIP LOCKED` and
+raises `load` only where `load < capacity`, and the `CHECK` refuses the rest. Accepting goes through the same
+order lock. So batching cannot put a rider over capacity or give an order two riders.
+
+**Surge.** Before choosing, the worker measures demand within 5 km of the restaurant:
+
+- `waiting`: READY orders with no rider and no open offer;
+- `free_slots`: the free places (capacity minus load) of online riders.
+
+The area is in surge when at least 3 orders wait (`SURGE_MIN_WAITING`) and they outnumber the free slots. Then
+the drop radius for shared rides widens from 2 km to 4 km (`SURGE_BATCH_DROP_RADIUS_METRES`). More orders then
+ride with riders already going there, instead of waiting for one to come free. The 5 km search radius does not
+change, because the brief sets it. The offer and its history event record the surge with both counts, and so does
+a wait for a free rider. `GET /api/ops/surge` lists every restaurant with orders waiting, busiest first, and the
+admin screen shows it on a map.
+
+The tests cover four cases:
+
+- a second order going the same way joins the rider;
+- drops 3 km apart go to the nearest rider;
+- in surge (4 waiting, 3 free slots), the same 3 km pair share a ride;
+- a full rider gets no shared ride.
+
+Switching batching off fails 2 of them. Not widening the radius in surge fails the surge test. The cost is two
+more queries in each dispatch step (see [Measured](#measured)).
+
+## Rate limits
+
+`http/rate-limit.ts` keeps token buckets in memory. Each bucket allows a burst, then refills evenly over its
+window. Over a limit, the reply is `429 RATE_LIMITED` with `Retry-After` and the usual error body, whose details
+name the limit.
+
+| Limit | Key | Allows | Stops |
+| --- | --- | --- | --- |
+| `login_email` | The email, in lower case | 20 tries, then 1 every 15 seconds | Password guessing against one account from many addresses |
+| `login_address` | Client address | 60 a minute | One address guessing many accounts |
+| `register` | Client address | 60 a minute | Mass sign-ups |
+| `support` | Account | 20 questions, then 1 every 6 seconds | Spending the Groq budget |
+| `api` | Account, on every request with a token | 1000 at once, then 200 a second | Floods |
+
+- The limits leave room for the evaluation: 100 riders and 300 orders in 2 minutes, possibly from one address and
+  one customer token. The full simulator run gets no 429.
+- On Cloud Run, `TRUST_PROXY=true` takes the client address from `X-Forwarded-For`. A client can add its own
+  addresses to that header, so the address limits can be dodged. The per-email login limit cannot, which is why
+  logins have both.
+- Buckets that have filled up again are dropped every minute, and at once past 50,000 keys, so memory stays
+  bounded.
+- Each instance counts on its own. With several instances, a shared store such as Redis would be needed.
+- `RATE_LIMIT_ENABLED=false` turns them off. The tests do this, except the rate-limit tests.
+
+## Frontend
+
+`frontend/` is a React 19 app in TypeScript, built with Vite. The image serves `frontend/dist` through
+`@fastify/static` from the same origin as the API, so it needs no CORS. Hashed assets are cached for a year, and
+`index.html` is never cached, so a release shows at once. An unknown `/api` path still gets a JSON 404. In
+development, Vite proxies `/api`, `/docs` and `/health` to the API.
+
+| Screen | What it does | Kept current by |
+| --- | --- | --- |
+| Customer | Restaurants nearest first, a fixed menu, a click on the map for the drop, "Pay now", live map with ETA and steps, cancel, support chat | The tracking stream; the order list every 5 s |
+| Restaurant | The order board: accept once paid, mark ready | Every 3 s |
+| Rider | Go online, offers with a countdown and shared-ride and surge badges, accept or decline, auto-drive at a chosen speed or click to move | A ping every 2 s, then a reload of offers and orders |
+| Admin | Late orders with their reasons, surge areas on a map, all orders, support | Every 5 s |
+
+- The tracking stream is read with `fetch`, so it can send the `Authorization` header. It reconnects with
+  backoff and `Last-Event-ID`.
+- The session is kept in `sessionStorage`, so each tab can be a different role. It is dropped when the token
+  expires.
+- "Pay now" calls `POST /api/payments/mock-checkout`. The server signs a payment event for the order's total and
+  sends it to its own webhook, so the browser never holds the secret and the same verification runs. It exists
+  only when `MOCK_PAYMENTS_ENABLED=true`.
+- Maps use Leaflet with OpenStreetMap tiles, which need no key.
+- The menu is fixed in the frontend, since there is no menu service.
 
 ## Live tracking
 
@@ -259,8 +369,8 @@ All figures are in `ETA_MODEL` in `modules/tracking/eta.ts`.
 | `TO_CUSTOMER` | Rider to customer (until a ping arrives: the whole ride, counted from pickup) |
 
 A trip is the straight-line (haversine) distance times 1.3 for roads, at 20 km/h. The estimate is worked out
-again from the rider's latest position for each event. `promised_at` is the first estimate, so an order is late when its expected arrival passes the time
-the customer was first told.
+again from the rider's latest position for each event. `promised_at` is the first estimate, so an order is late
+when its expected arrival passes the time the customer was first told.
 
 ## Delay reasons
 
@@ -311,11 +421,27 @@ exactly once.
 
 | Run | All 300 delivered | READY to first offer: median | p95 | max |
 | --- | --- | --- | --- | --- |
+| Day 4, with shared rides and surge, test run alone | 10.4 s | 91 ms | 243 ms | 595 ms |
+| Day 4, alongside the other test files on the same database | 39.1 s | 217 ms | 1464 ms | 3059 ms |
 | Day 3, worker woken by `NOTIFY`, test run alone | 9.0 s | 63 ms | 232 ms | 513 ms |
 | Day 3, alongside the other test files on the same database | 22.9 s | 175 ms | 448 ms | 1092 ms |
 | Day 2, polling only, alongside the other test files | 10 to 25 s | about 250 ms | under 600 ms | |
 
-With 2 loops instead of 8, the median was 3 s, because the queue backed up.
+With 2 loops instead of 8, the median was 3 s, because the queue backed up. On day 4, the demand and shared-ride
+queries in each dispatch step raised the median from 63 ms to between 91 and 117 ms. Three runs alone took
+10.4 to 11.9 s. Alongside the other test files, which now include the simulator tests, runs vary more: an
+earlier one took 24.2 s, with a median of 194 ms and a p95 of 817 ms.
+
+`npm run simulate` runs the brief's G2 scenario over HTTP against a running server. It creates 10 restaurants,
+50 customers and 100 riders through the eval hook. It places 200 orders over a minute, each with an
+`Idempotency-Key`, and pays each with a signed webhook. Restaurants accept and mark them ready, and riders move
+toward pickups and drops, pinging every 2 seconds. A local run, with the rate limits on:
+
+| Delivered | Assigned twice | Accepted by two riders | Riders over capacity | Shared rides | READY to offer seen: median | p95 | HTTP errors |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 200 of 200 | 0 | 0 | 0 | 8 | 552 ms | 981 ms | none |
+
+"Offer seen" includes up to 1 second of the simulated rider's own polling.
 
 Each guarantee was checked by breaking it on purpose and seeing a test fail:
 
@@ -326,6 +452,8 @@ Each guarantee was checked by breaking it on purpose and seeing a test fail:
 | Waking the worker on `NOTIFY` | The test that a READY order is offered without waiting for a poll |
 | History replay in the hub | The test that changes landing during a slow read each arrive as their own event |
 | The answer check | 2 support tests, including an invented "delivered" |
+| Shared rides (`DISPATCH_BATCHING_ENABLED=false`) | 2 batching tests |
+| Widening the shared-ride radius in surge | The surge test |
 
 ## Trade-offs
 
@@ -350,24 +478,39 @@ Each guarantee was checked by breaking it on purpose and seeing a test fail:
 | The eval hook gives out tokens without a login | The automated tests need it | It must stay off outside the evaluation deployment |
 | One Cloud Run instance, CPU always on | The worker and the streams run between requests; one instance keeps it simple | No failover; a second instance works, because notifications cross instances |
 | Cloud SQL `db-f1-micro` | The cheapest tier, enough for the evaluation's load | Shared CPU; the script notes how to move up a tier |
+| Shared rides before the nearest rider | One trip carries two orders, and idle riders stay free for the next | A nearer idle rider can be passed over, and one of the two customers waits while the other's order is dropped |
+| Surge widens shared rides only | Keeps the brief's 5 km radius and needs no pricing | Does not pull riders from further away or change their pay |
+| ETA ignores shared-ride detours | The ETA model stays simple | A shared order's ETA can be a few minutes early |
+| Rate limits in memory | No extra service; enough for one instance | Each instance counts on its own; address limits can be dodged behind a proxy, so logins are also limited per email |
+| The API serves the frontend | One URL, no CORS, one deploy | The frontend and the API are released together |
+| Lists polled every 3 to 5 seconds | Simple, and the lists are small | A new order shows up to 5 s late; tracking uses the stream |
+| OpenStreetMap tiles | No key and no cost | Their usage policy rules out heavy traffic; a real product would pay for tiles |
+| A demo checkout | The browser can pay without a payment provider or the secret | Must stay off where real payments are taken |
 
 ## Deployment
 
 ```mermaid
 flowchart LR
-  user[Browser or<br/>evaluator] -->|HTTPS| run[Cloud Run, asia-south1<br/>1 instance, CPU always on<br/>API + worker + streams]
+  user[Browser or<br/>evaluator] -->|HTTPS| run[Cloud Run, asia-south1<br/>1 instance, CPU always on<br/>API + worker + streams + React app]
   run -->|Unix socket| sql[(Cloud SQL<br/>PostgreSQL 17)]
   run -->|at startup| secrets[Secret Manager]
   run -->|HTTPS| groq[Groq API]
 ```
 
 `deploy/gcp.sh setup` creates the database, the runtime service account (allowed only to reach Cloud SQL and read
-secrets) and the secrets. `deploy/gcp.sh deploy` builds `backend/Dockerfile` with Cloud Build and deploys it.
+secrets) and the secrets. `deploy/gcp.sh deploy` builds the root `Dockerfile` with Cloud Build and deploys it.
+One stage builds the React app and another installs the API's production dependencies. The final image runs
+`node src/server.ts` as the unprivileged `node` user and serves the app from `/app/public`.
 Requests may last an hour, so streams stay open. The instance uses 8 API connections, 7 worker connections and 1
 listener connection, 16 in all, and the database allows 50, so a rollout that briefly runs two instances fits.
 
-## Planned for day 4
+## Not built
 
-- **Frontend.** React screens for each role, with the live map fed by the tracking stream.
-- **Simulator.** 200 orders and 100 moving riders against the live URL.
-- **Bonus.** Rate limiting, two-order batching and surge-aware assignment.
+- **The live deployment.** The script and the image are ready and were checked locally. Deploying needs a Google
+  Cloud project with billing.
+- **Menus and prices on the server.** Orders carry their own item names and prices.
+- **Refunds.** A paid order that is cancelled is marked `REFUND_DUE`. Nothing calls the payment provider.
+- **Shared rate limits** across instances, for example in Redis.
+- **Road routing.** Distances are straight lines times 1.3, and the ETA ignores shared-ride detours.
+- **City scale.** Locations in Redis GEO and change events in Kafka instead of `LISTEN/NOTIFY`.
+- **Rider pay and surge pricing.**

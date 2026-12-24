@@ -1,11 +1,14 @@
 # Tomato Live
 
-Order dispatch and live tracking backend for a food delivery service, built with Node.js and PostgreSQL.
+Order dispatch and live tracking for a food delivery service: a Node.js and PostgreSQL backend, a React app
+for customers, restaurants, riders and ops, and a simulator.
 
-This is a four-day build. **Days 1 to 3 are complete**: accounts and roles, the order lifecycle, payments,
-rider locations, dispatch, live tracking with an ETA, and AI support. The Google Cloud deployment is scripted and
-waiting for its first run. The React frontend and the simulator are planned for day 4. See
-[docs/PLAN.md](docs/PLAN.md) for the schedule and [ARCHITECTURE.md](ARCHITECTURE.md) for the design.
+All four days of the build are done: accounts and roles, the order lifecycle, payments, rider locations,
+dispatch, live tracking with an ETA, AI support, the frontend, the simulator, and the three bonus features. The
+Google Cloud deployment is scripted and waiting for its first run. See [docs/PLAN.md](docs/PLAN.md) for the
+schedule and [ARCHITECTURE.md](ARCHITECTURE.md) for the design.
+
+![The customer's live tracking page: the rider on the map, the ETA, the order's progress and support](docs/screenshots/customer-tracking.jpg)
 
 ## Feature status
 
@@ -19,8 +22,11 @@ waiting for its first run. The React frontend and the simulator are planned for 
 | M6 | Signed payment webhook, idempotent, payment before acceptance | Done |
 | M7 | AI support through Groq tool calls, checked against the data; delay reasons for ops | Done |
 | G1 | Integration tests for dispatch races | Done |
-| G2 | Simulator: 200 orders, 100 riders | Planned, day 4 |
-| Bonus | Batching, surge-aware assignment, rate limiting | Planned, day 4 |
+| G2 | Simulator: 200 orders and 100 moving riders, over HTTP, with its own checks | Done |
+| Bonus | Batching: a second order on the same ride, when the drops are close | Done |
+| Bonus | Surge-aware assignment: wider batching where orders outnumber free riders | Done |
+| Bonus | Rate limiting: login, registration, support questions, and a per-account flood guard | Done |
+| Extra | React frontend for all four roles, with a live map | Done |
 
 ## Setup
 
@@ -35,7 +41,14 @@ npm install
 cp .env.example .env             # fill in JWT_SECRET, PAYMENT_WEBHOOK_SECRET, SEED_PASSWORD; GROQ_API_KEY is optional
 npm run seed                     # creates the tables and one demo login per role
 npm run dev                      # http://localhost:4000, API docs at /docs
+
+cd ../frontend                   # in a second terminal
+npm install
+npm run dev                      # http://localhost:5173, which passes /api calls on to port 4000
 ```
+
+Or build the frontend once with `npm run build` in `frontend/`. The API then serves it at
+http://localhost:4000, which is how the deployment runs.
 
 To use your own PostgreSQL instead, create two empty databases and set `DATABASE_URL` and
 `TEST_DATABASE_URL` in `.env`.
@@ -45,10 +58,11 @@ To use your own PostgreSQL instead, create two empty databases and set `DATABASE
 | `npm run dev` | Start the API and restart it when a file changes |
 | `npm start` | Start the API and the dispatch worker; pending migrations are applied first |
 | `npm run worker` | Start only a dispatch worker, to add capacity alongside the API |
-| `npm test` | Run all tests against `TEST_DATABASE_URL`, including a 100-rider, 300-order load test (about 40 s) |
+| `npm test` | Run all tests against `TEST_DATABASE_URL`, including a 100-rider, 300-order load test (about a minute) |
 | `npm run typecheck` | Check types. Node runs the TypeScript files directly, so there is no build step |
 | `npm run seed` | Create the demo accounts |
 | `npm run mock:pay -- <order_id> <amount>` | Act as the payment provider and send a signed webhook |
+| `npm run simulate -- --url <base URL>` | Run the G2 simulator: 200 orders and 100 moving riders, see below |
 
 Every setting is described in [backend/.env.example](backend/.env.example).
 
@@ -64,8 +78,9 @@ use that password. Accounts that already exist are left as they are.
 | Restaurant | `restaurant@tomato.example` |
 | Rider | `rider@tomato.example` |
 
-The live URL and its demo password will be added here after the first deployment. The demo restaurant is in
-central Bengaluru (12.9716, 77.5946), and the demo rider carries up to 2 orders.
+The live URL and its demo password will be added here after the first deployment. Open the app at `/` and
+pick a demo account on the sign-in page. The demo restaurant is in central Bengaluru (12.9716, 77.5946), and
+the demo rider carries up to 2 orders.
 
 ## API
 
@@ -76,11 +91,13 @@ The full reference is at `/docs`, and as OpenAPI JSON at `/docs/json`.
 | `POST /api/auth/register` | Anyone | Create a customer, restaurant or rider |
 | `POST /api/auth/login` | Anyone | Get a token |
 | `GET /api/auth/me` | Any role | The current account |
+| `GET /api/restaurants` | Any role | Restaurants, nearest first with `?lat=&lng=` |
 | `POST /api/orders` | Customer | Place an order. Needs an `Idempotency-Key` header |
 | `GET /api/orders` | Any role | Your orders, newest first |
 | `GET /api/orders/:id` | People in the order | The order and its history |
 | `POST /api/orders/:id/status` | Depends on the move | Move the order to its next status |
 | `POST /api/payments/webhook` | Payment provider | Signed payment events |
+| `POST /api/payments/mock-checkout` | Customer | Demo only: the mock provider pays your order through the webhook. Exists when `MOCK_PAYMENTS_ENABLED=true` |
 | `POST /api/riders/:id/location` | That rider | Report position, every 5 seconds |
 | `GET /api/riders/:id` | That rider, admin | Position, online status, current orders |
 | `GET /api/riders/:id/offers` | That rider, admin | Open offers: `{"offers": [{"offer_id", "order_id", ...}]}` |
@@ -89,6 +106,7 @@ The full reference is at `/docs`, and as OpenAPI JSON at `/docs/json`.
 | `GET /api/orders/:id/track` | People in the order | Live status, rider position and ETA, as Server-Sent Events |
 | `POST /api/support/ask` | Any role | Ask about an order in plain words: `{"question", "order_id"?}` |
 | `GET /api/ops/delays` | Admin | Late and at-risk orders with the reasons, worst first |
+| `GET /api/ops/surge` | Admin | Restaurants with orders waiting for a rider, and whether each area is in surge |
 | `POST /api/eval/actors` | Test runner | Create test actors. Only exists when `EVAL_HOOKS_ENABLED=true` |
 | `GET /health` | Anyone | Is the API up and connected to its database? |
 
@@ -130,6 +148,17 @@ online rider within 5 km of the restaurant who has a free slot. The rider has 30
 on a decline, the order goes to the next nearest rider. A rider who has not pinged for 60 seconds is offline and
 gets no offers. A late accept gets `409 OFFER_EXPIRED`.
 
+**Batching.** Before looking for the nearest rider, the worker looks for a rider who is already collecting an
+order from the same restaurant, has a free slot, and whose drop is within 2 km of this one. That rider gets the
+offer, marked `batched_with` the first order, and takes both on one ride. Capacity is still enforced the same
+way, so a rider with capacity 2 never carries a third.
+
+**Surge-aware assignment.** An area, the 5 km around a restaurant, is in surge when at least 3 orders there are
+waiting with no rider and no open offer, and they outnumber the free rider slots. In surge, rides are shared
+when the drops are up to 4 km apart instead of 2 km, so more riders carry two orders and fewer orders wait.
+Offers made in surge are marked `surge: true`, and `GET /api/ops/surge` shows each area. Surge does not widen
+the 5 km search radius.
+
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `DISPATCH_RADIUS_METRES` | 5000 | Only riders this close to the restaurant are offered the order |
@@ -137,6 +166,10 @@ gets no offers. A late accept gets `409 OFFER_EXPIRED`.
 | `RIDER_OFFLINE_AFTER_SECONDS` | 60 | Silence after which a rider is offline |
 | `DISPATCH_CONCURRENCY` | 8 | Worker loops in each process |
 | `DISPATCH_WORKER_ENABLED` | true | Set to false to run the worker only in `npm run worker` processes |
+| `DISPATCH_BATCHING_ENABLED` | true | Set to false to always offer to the nearest rider |
+| `BATCH_DROP_RADIUS_METRES` | 2000 | How close two drops must be to share a ride |
+| `SURGE_BATCH_DROP_RADIUS_METRES` | 4000 | The same, in surge |
+| `SURGE_MIN_WAITING` | 3 | Orders that must be waiting before an area can be in surge |
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains how double assignment and over-capacity are prevented, and what was
 measured.
@@ -150,8 +183,8 @@ itself. Send the token in the `Authorization` header, never in the URL.
 The first event is a snapshot. After that, an event is sent when the order changes (`status`) and when the rider
 moves (`location`, checked every second). Every 15 seconds the stream also sends an `eta` event if the expected
 arrival has moved by 30 seconds or more, or the rider has gone offline or come back. If not, it sends a
-`: keep-alive` comment. Every event carries the whole state, so a client can replace what it shows each time. The `data:` line is one
-line in the stream, wrapped here:
+`: keep-alive` comment. Every event carries the whole state, so a client can replace what it shows each time.
+The `data:` line is one line in the stream, wrapped here:
 
 ```text
 id: 3
@@ -202,9 +235,9 @@ answers by calling three tools that read the database. Each tool runs with the c
 
 Before an answer is returned, it is checked against what the tools read. The order asked about must have been read
 by a tool, and any order id in the answer must have come from a tool. A sentence such as "your order has been
-delivered" or "it is running late" must match the data. If the check fails, Groq is not configured, or a call to Groq fails or takes
-more than 10 seconds, the reply is built from fixed sentences filled in from the same tools. `answered_by` and
-`fallback_reason` say which happened:
+delivered" or "it is running late" must match the data. If the check fails, Groq is not configured, or a call to
+Groq fails or takes more than 10 seconds, the reply is built from fixed sentences filled in from the same tools.
+`answered_by` and `fallback_reason` say which happened:
 
 ```json
 {
@@ -224,6 +257,22 @@ more than 10 seconds, the reply is built from fixed sentences filled in from the
 order always gets the same reasons. `GET /api/ops/delays` lists late and at-risk orders with these reasons and a
 count for each reason.
 
+### Rate limits
+
+Limits are token buckets kept in memory. Over a limit, the reply is `429 RATE_LIMITED` with a `Retry-After`
+header and the usual error body. They are high enough for the evaluation's load test, which may come from one
+address and one customer.
+
+| Limit | Applies to | Allows |
+| --- | --- | --- |
+| Login, per email | `POST /api/auth/login` | 20 tries, then 1 more every 15 seconds, from any address |
+| Login, per address | `POST /api/auth/login` | 60 a minute |
+| Registration, per address | `POST /api/auth/register` | 60 a minute |
+| Support, per account | `POST /api/support/ask` | 20 questions, then 1 more every 6 seconds |
+| Flood guard, per account | Every request with a token | 1000 at once, then 200 a second |
+
+Set `RATE_LIMIT_ENABLED=false` to turn them off.
+
 ### Errors
 
 Every error has the same shape, and `request_id` matches the server log:
@@ -239,12 +288,53 @@ Every error has the same shape, and `request_id` matches the server log:
 }
 ```
 
+## Frontend
+
+The React app in [frontend/](frontend) is served by the API at `/`. Sign in with a demo account, and open a
+second private window to play another role at the same time.
+
+| Role | What it does |
+| --- | --- |
+| Customer | Pick a restaurant and dishes, click the map to set the drop, place the order, pay with the mock provider, then follow the rider live with the ETA, the order's progress and the support chat |
+| Restaurant | A board of new, preparing, ready and out-for-delivery orders. Accept is enabled once the order is paid |
+| Rider | Go online to send your position every 2 seconds, accept or decline offers before they run out, and turn on auto-drive to follow the route, with pickup and delivery marked on arrival. Click the map to move yourself |
+| Admin | Late orders with their reasons, surge areas, all orders, and support for any order |
+
+The map uses OpenStreetMap tiles. The live page reads the tracking stream with `fetch`, so the token never goes
+in a URL. Lists refresh every few seconds.
+
+| Rider | Restaurant |
+| --- | --- |
+| ![The rider page: online, a delivery in progress, and the route on the map](docs/screenshots/rider.jpg) | ![The restaurant board with a new paid order](docs/screenshots/restaurant.jpg) |
+
+## Simulator
+
+`npm run simulate` in `backend/` runs the G2 scenario against any running API, local or live. It uses the eval
+hook, so the API needs `EVAL_HOOKS_ENABLED=true`:
+
+```bash
+npm run simulate                                              # http://localhost:4000, secret from .env
+npm run simulate -- --url https://<live URL> --secret <PAYMENT_WEBHOOK_SECRET>
+```
+
+It creates 10 restaurants, 50 customers and 100 riders around central Bengaluru. Over 60 seconds, customers
+place 200 orders and pay through the signed webhook, or through mock checkout if no secret is given. Restaurants
+accept them and mark them READY. Each rider pings its position, polls for offers, accepts, drives to the
+restaurant, picks up, and delivers. Riders move at 300 km/h so a run takes about 3 minutes. `--orders`,
+`--riders`, `--speed` and `--window` change the scenario.
+
+At the end it reads every order back and reports deliveries, orders assigned more than once, orders accepted by
+two riders, riders over capacity, shared rides, timings and HTTP errors. It exits with 1 if any order is
+undelivered or any check fails. A local run of the full scenario delivered all 200 orders, each assigned once,
+with no rider over capacity, 8 shared rides and no HTTP errors. A READY order reached a rider in a median of
+0.55 s, which includes up to 1 s of the rider's own polling.
+
 ## Deployment
 
 The API runs on Google Cloud Run in Mumbai (`asia-south1`), with PostgreSQL on Cloud SQL and the secrets in Secret
 Manager. One instance stays warm with its CPU always on, because the dispatch worker and the tracking streams
-work between requests. [deploy/gcp.sh](deploy/gcp.sh) does everything. Install the
-[gcloud CLI](https://cloud.google.com/sdk/docs/install), then run, from the repository root:
+work between requests. The same service serves the frontend. [deploy/gcp.sh](deploy/gcp.sh) does everything.
+Install the [gcloud CLI](https://cloud.google.com/sdk/docs/install), then run, from the repository root:
 
 ```bash
 gcloud auth login
@@ -255,8 +345,9 @@ deploy/gcp.sh deploy                                                            
 
 `setup` turns on the APIs and creates the database, a service account and the secrets. It generates the database
 password and the JWT secret itself. It can be run again: it skips what exists and stores new versions of the
-secrets you pass. `deploy` builds [backend/Dockerfile](backend/Dockerfile) with Cloud Build, deploys it, and checks
-`/health`. Migrations run when the server starts.
+secrets you pass. `deploy` builds the [Dockerfile](Dockerfile) with Cloud Build, deploys it, and checks
+`/health`, `/docs` and the frontend. The image builds the frontend, then holds the API's sources, its runtime
+dependencies and the built frontend. Migrations run when the server starts.
 
 The pool sizes are set so that one instance uses 16 database connections, and the database allows 50. After the
 evaluation closes on 31 Jan, delete the project, or the service and the database, to stop the charges.
@@ -268,3 +359,4 @@ evaluation closes on 31 Jan, delete the project, or the service and the database
 | 1 | Claude Code (Claude Opus 5.5) | Wrote the four-day plan, the backend code, the tests and these documents, working from the brief and the chosen stack (Node.js, PostgreSQL, React, Groq) |
 | 2 | Claude Code (Claude Opus 5.5) | Wrote the rider location store, the dispatch worker and offers, the race and load tests, and updated these documents |
 | 3 | Claude Code (Claude Opus 5.5) | Wrote live tracking, the ETA model, the delay rules, the Groq support module and its answer check, the tests, the Dockerfile and the Google Cloud deploy script, and updated these documents. Checked Groq's current models and Cloud Run's build permissions against their documentation |
+| 4 | Claude Code (Claude Opus 5.5) | Wrote batching, surge-aware assignment, the rate limits, the restaurant list and mock checkout, the simulator, the React frontend, a browser test of all four roles, and the tests, and updated these documents |

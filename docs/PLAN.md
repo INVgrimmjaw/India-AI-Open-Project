@@ -42,9 +42,18 @@ fixes found while the deployment is running.
 - [ ] First deployment. Waiting for a Google Cloud project with billing, the gcloud CLI and a Groq key
 - [ ] Check that the live URL works in a private window, and that both stay up until 31 Jan
 
-## Day 4
+## Day 4 (done, except the runs that need the live URL)
 
-- [ ] React app: customer ordering and live map, restaurant queue, rider offers, admin view
-- [ ] Simulator: 200 orders and 100 moving riders
-- [ ] Bonus: rate limiting, two-order batching, surge-aware assignment
-- [ ] Final README, ARCHITECTURE and AI usage log
+- [x] React app: customer ordering and live map, restaurant queue, rider offers, admin view; served by the API
+- [x] Simulator: 200 orders and 100 moving riders (`npm run simulate`); passed locally, with 0 double assignments
+- [x] Bonus: rate limiting, two-order batching, surge-aware assignment
+- [x] One image for the API and the frontend; the deploy script builds it from the repository root
+- [x] Final README, ARCHITECTURE and AI usage log
+- [ ] Run the simulator against the live URL, once it is deployed
+- [ ] Add the live URL and the demo password to the README
+
+## After the build (25 to 27 Dec)
+
+- [ ] Deploy with `deploy/gcp.sh setup` and `deploy/gcp.sh deploy`
+- [ ] Try a real Groq key against the live URL; the tests use a fake Groq server
+- [ ] Check every role in a private window, then submit before 27 Dec, 11:59 PM IST
