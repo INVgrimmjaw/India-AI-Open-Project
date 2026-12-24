@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import type { Pool } from "../../db/pool.ts";
 import { actorOf, bearerAuth, requireRole } from "../../http/auth.ts";
 import { errorResponses, unauthorized } from "../../http/errors.ts";
+import { RATE_RULES, type RateLimiter } from "../../http/rate-limit.ts";
 import { LatLng, Uuid } from "../../http/schemas.ts";
 import { createAccount, findUser, login, type User } from "./service.ts";
 
@@ -20,7 +21,10 @@ const Credentials = {
   password: Type.String({ minLength: 8, maxLength: 128 }),
 };
 
-export const authRoutes: FastifyPluginAsyncTypebox<{ pool: Pool }> = async (app, { pool }) => {
+export const authRoutes: FastifyPluginAsyncTypebox<{ pool: Pool; limiter: RateLimiter }> = async (
+  app,
+  { pool, limiter },
+) => {
   const session = (user: User) => ({ token: app.jwt.sign({ sub: user.id, role: user.role }), user });
 
   app.post(
@@ -37,8 +41,9 @@ export const authRoutes: FastifyPluginAsyncTypebox<{ pool: Pool }> = async (app,
           location: Type.Optional(LatLng),
           capacity: Type.Optional(Type.Integer({ minimum: 1, maximum: 10, description: "Riders only. Default 2." })),
         }),
-        response: { 201: Session, ...errorResponses(400, 409) },
+        response: { 201: Session, ...errorResponses(400, 409, 429) },
       },
+      onRequest: async (request, reply) => limiter.check(reply, RATE_RULES.register, request.ip),
     },
     async (request, reply) => reply.status(201).send(session(await createAccount(pool, request.body))),
   );
@@ -50,7 +55,13 @@ export const authRoutes: FastifyPluginAsyncTypebox<{ pool: Pool }> = async (app,
         tags: ["auth"],
         summary: "Exchange an email and password for a token",
         body: Type.Object(Credentials),
-        response: { 200: Session, ...errorResponses(400, 401) },
+        response: { 200: Session, ...errorResponses(400, 401, 429) },
+      },
+      // Limited per email as well as per address, so guessing one account's password stays slow
+      // even from many addresses.
+      preHandler: async (request, reply) => {
+        limiter.check(reply, RATE_RULES.loginPerAddress, request.ip);
+        limiter.check(reply, RATE_RULES.loginPerEmail, request.body.email.toLowerCase());
       },
     },
     async (request) => session(await login(pool, request.body.email, request.body.password)),

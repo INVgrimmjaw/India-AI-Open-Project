@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { buildApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { CHANNELS } from "./db/listener.ts";
@@ -7,6 +9,9 @@ import { seedDemoAccounts } from "./modules/auth/demo.ts";
 import { createDispatcher } from "./modules/dispatch/worker.ts";
 
 const config = loadConfig();
+// Serve the built frontend at / when it is there, unless STATIC_DIR points somewhere else.
+const builtFrontend = fileURLToPath(new URL("../../frontend/dist", import.meta.url));
+if (!config.staticDir && existsSync(`${builtFrontend}/index.html`)) config.staticDir = builtFrontend;
 const pool = createPool(config.databaseUrl, { ssl: config.databaseSsl, max: config.databasePoolSize });
 const { app, listener } = await buildApp(config, pool);
 

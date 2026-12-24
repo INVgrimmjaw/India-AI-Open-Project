@@ -20,7 +20,7 @@ interface OfferState {
 export async function listOffers(pool: Pool, riderId: string) {
   const { rows } = await pool.query(
     `SELECT f.id AS offer_id, f.order_id, f.expires_at, f.distance_m, r.lat AS pickup_lat, r.lng AS pickup_lng,
-            o.drop_lat, o.drop_lng, o.total_paise
+            o.drop_lat, o.drop_lng, o.total_paise, f.batched_with, f.surge
      FROM offers f
      JOIN orders o ON o.id = f.order_id
      JOIN restaurants r ON r.id = o.restaurant_id
@@ -36,6 +36,8 @@ export async function listOffers(pool: Pool, riderId: string) {
     pickup: { lat: row.pickup_lat as number, lng: row.pickup_lng as number },
     drop: { lat: row.drop_lat as number, lng: row.drop_lng as number },
     total: toRupees(row.total_paise as number),
+    batched_with: (row.batched_with as string | null) ?? null,
+    surge: row.surge as boolean,
   }));
 }
 

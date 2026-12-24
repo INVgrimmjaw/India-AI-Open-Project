@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { metresNorth, nextPoint, startApp } from "./helpers.ts";
+import { DISPATCH_DEFAULTS, metresNorth, nextPoint, startApp } from "./helpers.ts";
 
 const { pool, call, dispatcher, createActors, createAdmin, readyOrder, offersOf, accept, riderLoads } =
   await startApp();
@@ -328,7 +328,7 @@ test("parallel workers and riders never double-assign an order or exceed a rider
 test("a READY order wakes an idle worker at once, without waiting for its next poll", async () => {
   // A worker that polls only once a minute: only the notification sent with READY can wake it in time.
   const slow = await startApp({
-    dispatch: { workerEnabled: false, concurrency: 1, pollMs: 60_000, radiusM: 5000, offerTimeoutS: 30, retryS: 1 },
+    dispatch: { ...DISPATCH_DEFAULTS, concurrency: 1, pollMs: 60_000 },
   });
   const actors = await slow.createActors({ riders: 1, restaurants: 1, customers: 1 });
   const rider = actors.riders[0]!;

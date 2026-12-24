@@ -49,6 +49,20 @@ interface TestActor {
   token: string;
 }
 
+/** Dispatch settings for tests: the worker runs only when a test drains or starts it. */
+export const DISPATCH_DEFAULTS = {
+  workerEnabled: false,
+  concurrency: 4,
+  pollMs: 10,
+  radiusM: 5000,
+  offerTimeoutS: 30,
+  retryS: 1,
+  batching: true,
+  batchDropRadiusM: 2000,
+  surgeBatchDropRadiusM: 4000,
+  surgeMinWaiting: 3,
+};
+
 /**
  * Starts the real app against the test database, without opening a port.
  * Tests in one file share its schema, so every test creates its own actors.
@@ -74,12 +88,16 @@ export async function startApp(overrides: Partial<Config> = {}) {
     evalHooksEnabled: true,
     riderOfflineAfterS: 60,
     trackingPollMs: 50,
-    dispatch: { workerEnabled: false, concurrency: 4, pollMs: 10, radiusM: 5000, offerTimeoutS: 30, retryS: 1 },
+    trustProxy: false,
+    // Most tests send many requests from one address. test/rate-limit.test.ts turns limits on.
+    rateLimitEnabled: false,
+    mockPaymentsEnabled: true,
+    dispatch: DISPATCH_DEFAULTS,
     // No key: support answers by rules unless a test points it at a fake Groq server.
     groq: { model: "test-model", baseUrl: "http://127.0.0.1:9", timeoutMs: 2000 },
     ...overrides,
   };
-  const { app, listener, hub } = await buildApp(config, pool);
+  const { app, listener, hub, limiter } = await buildApp(config, pool);
   // Not started: tests call dispatcher.drain() to run the worker at a moment they choose.
   // It has its own connections, as in production.
   const workerPool = createPool(databaseUrl, { max: config.dispatch.concurrency + 1, searchPath: `${SCHEMA},public` });
@@ -128,8 +146,8 @@ export async function startApp(overrides: Partial<Config> = {}) {
   };
 
   /** Places an order, pays for it, and has the restaurant accept it and mark it READY. */
-  const readyOrder = async (customer: TestActor, restaurant: TestActor) => {
-    const placed = await call("POST", "/api/orders", customer.token, orderBody(restaurant.id), {
+  const readyOrder = async (customer: TestActor, restaurant: TestActor, drop?: { lat: number; lng: number }) => {
+    const placed = await call("POST", "/api/orders", customer.token, orderBody(restaurant.id, drop), {
       "idempotency-key": randomUUID(),
     });
     const order = placed.body as { id: string; total: number };
@@ -146,6 +164,8 @@ export async function startApp(overrides: Partial<Config> = {}) {
       offer_id: string;
       order_id: string;
       distance_m: number;
+      batched_with: string | null;
+      surge: boolean;
     }[];
   const accept = (rider: TestActor, offerId: string) =>
     call("POST", `/api/riders/${rider.id}/offers/${offerId}/accept`, rider.token);
@@ -202,6 +222,7 @@ export async function startApp(overrides: Partial<Config> = {}) {
     app,
     pool,
     hub,
+    limiter,
     config,
     listen,
     call,
@@ -299,14 +320,14 @@ export async function openStream(url: string, token?: string, headers: Record<st
   };
 }
 
-export function orderBody(restaurantId: string) {
+export function orderBody(restaurantId: string, drop = { lat: 12.98, lng: 77.6 }) {
   return {
     restaurant_id: restaurantId,
     items: [
       { name: "Paneer Tikka", quantity: 1, price: 200.5 },
       { name: "Naan", quantity: 2, price: 25 },
     ],
-    drop: { lat: 12.98, lng: 77.6, address: "12 MG Road" },
+    drop: { ...drop, address: "12 MG Road" },
   };
 }
 

@@ -11,6 +11,14 @@ export interface DispatchConfig {
   offerTimeoutS: number;
   /** How long to wait before looking again when no rider is free. */
   retryS: number;
+  /** Offer a READY order first to a rider already collecting an order from the same restaurant. */
+  batching: boolean;
+  /** How close the two drops must be for the orders to share one ride. */
+  batchDropRadiusM: number;
+  /** The same limit while the area is in surge, so more riders carry two orders. */
+  surgeBatchDropRadiusM: number;
+  /** An area is in surge when at least this many orders wait and they outnumber the free rider slots. */
+  surgeMinWaiting: number;
 }
 
 export interface GroqConfig {
@@ -24,6 +32,8 @@ export interface GroqConfig {
 export interface Config {
   port: number;
   host: string;
+  /** Behind a proxy such as Cloud Run, read the client address from X-Forwarded-For. */
+  trustProxy: boolean;
   logLevel: string;
   databaseUrl: string;
   databaseSsl: boolean;
@@ -38,6 +48,12 @@ export interface Config {
   trackingPollMs: number;
   /** When set, the server creates the demo logins at startup with this password. */
   seedPassword?: string;
+  /** Per-account and per-address request limits. Tests turn them off. */
+  rateLimitEnabled: boolean;
+  /** Adds POST /api/payments/mock-checkout, which plays the payment provider for the demo frontend. */
+  mockPaymentsEnabled: boolean;
+  /** Folder with the built frontend, served at /. */
+  staticDir?: string;
   dispatch: DispatchConfig;
   groq: GroqConfig;
 }
@@ -68,6 +84,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     port,
     host: env.HOST || "0.0.0.0",
+    trustProxy: env.TRUST_PROXY === "true",
     logLevel: env.LOG_LEVEL || "info",
     databaseUrl: required("DATABASE_URL"),
     databaseSsl: env.DATABASE_SSL === "true",
@@ -79,6 +96,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     riderOfflineAfterS: wholeNumber("RIDER_OFFLINE_AFTER_SECONDS", 60),
     trackingPollMs: wholeNumber("TRACKING_POLL_MS", 1000),
     seedPassword,
+    rateLimitEnabled: env.RATE_LIMIT_ENABLED !== "false",
+    mockPaymentsEnabled: env.MOCK_PAYMENTS_ENABLED === "true",
+    staticDir: env.STATIC_DIR || undefined,
     groq: {
       apiKey: env.GROQ_API_KEY || undefined,
       model: env.GROQ_MODEL || "openai/gpt-oss-120b",
@@ -92,6 +112,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       radiusM: wholeNumber("DISPATCH_RADIUS_METRES", 5000),
       offerTimeoutS: wholeNumber("OFFER_TIMEOUT_SECONDS", 30),
       retryS: wholeNumber("DISPATCH_RETRY_SECONDS", 2),
+      batching: env.DISPATCH_BATCHING_ENABLED !== "false",
+      batchDropRadiusM: wholeNumber("BATCH_DROP_RADIUS_METRES", 2000),
+      surgeBatchDropRadiusM: wholeNumber("SURGE_BATCH_DROP_RADIUS_METRES", 4000),
+      surgeMinWaiting: wholeNumber("SURGE_MIN_WAITING", 3),
     },
   };
 }

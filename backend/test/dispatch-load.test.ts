@@ -4,12 +4,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { metresNorth, nextPoint, startApp } from "./helpers.ts";
+import { DISPATCH_DEFAULTS, metresNorth, nextPoint, startApp } from "./helpers.ts";
 
 const RIDERS = 100;
 const ORDERS = 300;
 const { pool, call, dispatcher, createActors, readyOrder, offersOf, accept, riderLoads } = await startApp({
-  dispatch: { workerEnabled: false, concurrency: 8, pollMs: 250, radiusM: 5000, offerTimeoutS: 30, retryS: 2 },
+  dispatch: { ...DISPATCH_DEFAULTS, concurrency: 8, pollMs: 250, retryS: 2 },
 });
 
 /** Runs `task` over `items`, `limit` at a time. */

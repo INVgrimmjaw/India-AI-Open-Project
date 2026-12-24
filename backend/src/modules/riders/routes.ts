@@ -108,6 +108,10 @@ export const riderRoutes: FastifyPluginAsyncTypebox<RiderRouteOptions> = async (
                 pickup: LatLng,
                 drop: LatLng,
                 total: Type.Number(),
+                batched_with: Type.Union([Uuid, Type.Null()], {
+                  description: "The order you already carry from this restaurant, when the two share one ride",
+                }),
+                surge: Type.Boolean({ description: "More orders than free riders near the restaurant" }),
               }),
             ),
           }),

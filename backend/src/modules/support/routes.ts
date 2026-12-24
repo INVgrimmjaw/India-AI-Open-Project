@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import type { Pool } from "../../db/pool.ts";
 import { actorOf, bearerAuth, requireRole } from "../../http/auth.ts";
 import { errorResponses } from "../../http/errors.ts";
+import { RATE_RULES, type RateLimiter } from "../../http/rate-limit.ts";
 import { Uuid } from "../../http/schemas.ts";
 import { DELAY_CODES, type DelayCode as Code } from "./delays.ts";
 import { askSupport, delayReport, type SupportSettings } from "./service.ts";
@@ -52,14 +53,16 @@ const SupportAnswer = Type.Object({
   ]),
 });
 
-export const supportRoutes: FastifyPluginAsyncTypebox<{ pool: Pool; settings: SupportSettings }> = async (
-  app,
-  { pool, settings },
-) => {
+export const supportRoutes: FastifyPluginAsyncTypebox<{
+  pool: Pool;
+  settings: SupportSettings;
+  limiter: RateLimiter;
+}> = async (app, { pool, settings, limiter }) => {
   app.post(
     "/api/support/ask",
     {
       onRequest: requireRole(),
+      preHandler: async (request, reply) => limiter.check(reply, RATE_RULES.support, actorOf(request).id),
       schema: {
         tags: ["support"],
         summary: 'Ask about an order, for example "where is my order?" or "why is it late?"',
@@ -76,7 +79,7 @@ export const supportRoutes: FastifyPluginAsyncTypebox<{ pool: Pool; settings: Su
           },
           { examples: [{ question: "Where is my order?" }] },
         ),
-        response: { 200: SupportAnswer, ...errorResponses(400, 401, 403, 404) },
+        response: { 200: SupportAnswer, ...errorResponses(400, 401, 403, 404, 429) },
       },
     },
     async (request) => {

@@ -4,6 +4,7 @@ import type { DispatchConfig } from "../../config.ts";
 import { withTransaction, type Pool } from "../../db/pool.ts";
 import type { Logger } from "../../logger.ts";
 import { recordEvent } from "../orders/history.ts";
+import { measureDemand } from "./demand.ts";
 import { closeOffer, type OpenOffer } from "./offers.ts";
 
 export interface DispatchSettings extends Omit<DispatchConfig, "workerEnabled"> {
@@ -19,6 +20,23 @@ interface Job {
   last_outcome: string | null;
 }
 
+interface ReadyOrder {
+  status: string;
+  rider_id: string | null;
+  restaurant_id: string;
+  /** The restaurant, where the rider collects the order. */
+  lat: number;
+  lng: number;
+  drop_lat: number;
+  drop_lng: number;
+}
+
+interface ClaimedRider {
+  id: string;
+  distance_m: number;
+  batched_with: string | null;
+}
+
 /**
  * Takes the nearest online rider inside the radius who has a free slot, and fills the slot, in one
  * statement. FOR UPDATE SKIP LOCKED passes over riders that another worker is claiming at this
@@ -30,7 +48,7 @@ async function claimNearestRider(
   orderId: string,
   pickup: { lat: number; lng: number },
   settings: DispatchSettings,
-) {
+): Promise<ClaimedRider | undefined> {
   const { rows } = await tx.query<{ id: string; distance_m: number }>(
     `WITH nearest AS (
        SELECT r.id, earth_distance(l.position::earth, ll_to_earth($1, $2)) AS distance_m
@@ -52,13 +70,62 @@ async function claimNearestRider(
      RETURNING riders.id, round(nearest.distance_m)::int AS distance_m`,
     [pickup.lat, pickup.lng, settings.radiusM, settings.offlineAfterS, orderId, REOFFER_AFTER_S],
   );
+  return rows[0] && { ...rows[0], batched_with: null };
+}
+
+/**
+ * Batching: looks for an online rider who is already collecting an order from the same restaurant,
+ * whose drop is within `dropRadiusM` of this one, and who has a free slot. The rider then takes both
+ * orders on one ride. The closest pair of drops wins. Rider rows are claimed as in claimNearestRider.
+ */
+async function claimRideShare(
+  tx: PoolClient,
+  orderId: string,
+  order: ReadyOrder,
+  dropRadiusM: number,
+  settings: DispatchSettings,
+): Promise<ClaimedRider | undefined> {
+  const { rows } = await tx.query<ClaimedRider>(
+    `WITH mate AS (
+       SELECT r.id, first.id AS batched_with,
+              earth_distance(l.position::earth, ll_to_earth($1, $2)) AS distance_m
+       FROM orders first
+       JOIN riders r ON r.id = first.rider_id
+       JOIN rider_locations l ON l.rider_id = r.id
+       WHERE first.restaurant_id = $3 AND first.status = 'READY' AND first.rider_id IS NOT NULL AND first.id <> $4
+         AND r.load < r.capacity
+         AND l.updated_at > now() - make_interval(secs => $5)
+         AND earth_distance(ll_to_earth(first.drop_lat, first.drop_lng), ll_to_earth($6, $7)) <= $8
+         AND NOT EXISTS (
+           SELECT 1 FROM offers o
+           WHERE o.order_id = $4 AND o.rider_id = r.id AND o.created_at > now() - make_interval(secs => $9))
+       ORDER BY earth_distance(ll_to_earth(first.drop_lat, first.drop_lng), ll_to_earth($6, $7))
+       LIMIT 1
+       FOR UPDATE OF r SKIP LOCKED
+     )
+     UPDATE riders SET load = riders.load + 1
+     FROM mate
+     WHERE riders.id = mate.id AND riders.load < riders.capacity
+     RETURNING riders.id, round(mate.distance_m)::int AS distance_m, mate.batched_with`,
+    [
+      order.lat,
+      order.lng,
+      order.restaurant_id,
+      orderId,
+      settings.offlineAfterS,
+      order.drop_lat,
+      order.drop_lng,
+      dropRadiusM,
+      REOFFER_AFTER_S,
+    ],
+  );
   return rows[0];
 }
 
 /** One step for one READY order: send an offer, wait for one, or move on from one that ran out. */
 async function dispatchOrder(tx: PoolClient, job: Job, settings: DispatchSettings): Promise<void> {
-  const { rows } = await tx.query<{ status: string; rider_id: string | null; lat: number; lng: number }>(
-    `SELECT o.status, o.rider_id, r.lat, r.lng
+  const { rows } = await tx.query<ReadyOrder>(
+    `SELECT o.status, o.rider_id, o.restaurant_id, r.lat, r.lng, o.drop_lat, o.drop_lng
      FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
      WHERE o.id = $1
      FOR UPDATE OF o`,
@@ -84,20 +151,32 @@ async function dispatchOrder(tx: PoolClient, job: Job, settings: DispatchSetting
   }
   if (offer) await closeOffer(tx, offer, "EXPIRED");
 
-  const rider = await claimNearestRider(tx, job.order_id, order, settings);
+  // Surge-aware: when orders outnumber free riders here, share rides more widely, so the riders
+  // there are carry two orders each instead of leaving some orders waiting.
+  const demand = await measureDemand(tx, order, settings);
+  const dropRadiusM = demand.surge ? settings.surgeBatchDropRadiusM : settings.batchDropRadiusM;
+  const rider =
+    (settings.batching ? await claimRideShare(tx, job.order_id, order, dropRadiusM, settings) : undefined) ??
+    (await claimNearestRider(tx, job.order_id, order, settings));
   if (rider) {
     const created = await tx.query<{ id: string; expires_at: Date }>(
-      `INSERT INTO offers (order_id, rider_id, distance_m, expires_at)
-       VALUES ($1, $2, $3, now() + make_interval(secs => $4))
+      `INSERT INTO offers (order_id, rider_id, distance_m, expires_at, batched_with, surge)
+       VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5, $6)
        RETURNING id, expires_at`,
-      [job.order_id, rider.id, rider.distance_m, settings.offerTimeoutS],
+      [job.order_id, rider.id, rider.distance_m, settings.offerTimeoutS, rider.batched_with, demand.surge],
     );
     const { id, expires_at } = created.rows[0]!;
     await recordEvent(tx, {
       orderId: job.order_id,
       type: "OFFER_SENT",
       actorRole: "system",
-      details: { offer_id: id, rider_id: rider.id, distance_m: rider.distance_m },
+      details: {
+        offer_id: id,
+        rider_id: rider.id,
+        distance_m: rider.distance_m,
+        ...(rider.batched_with ? { batched_with: rider.batched_with } : {}),
+        ...(demand.surge ? { surge: { waiting: demand.waiting, free_slots: demand.free_slots } } : {}),
+      },
     });
     await tx.query(
       `UPDATE dispatch_jobs SET run_at = $2, last_outcome = 'OFFERED', attempts = 0, last_error = NULL
@@ -113,7 +192,7 @@ async function dispatchOrder(tx: PoolClient, job: Job, settings: DispatchSetting
       orderId: job.order_id,
       type: "NO_RIDER_NEARBY",
       actorRole: "system",
-      details: { radius_m: settings.radiusM },
+      details: { radius_m: settings.radiusM, waiting: demand.waiting, free_slots: demand.free_slots },
     });
   }
   await tx.query(
