@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Deploys Tomato Live to Google Cloud: Cloud Run runs the API, the dispatch worker and the tracking
-# streams; Cloud SQL runs PostgreSQL; Secret Manager holds the secrets. Run it from the repository
+# Deploys Tomato Live to Google Cloud: Cloud Run runs the API, the dispatch worker, the tracking
+# streams and the React frontend; Cloud SQL runs PostgreSQL; Secret Manager holds the secrets. Run it from the repository
 # root, in Git Bash or any POSIX shell, after `gcloud auth login`.
 #
 #   One-time setup (safe to run again, it skips what exists):
@@ -100,14 +100,14 @@ deploy() {
   secrets+=",PAYMENT_WEBHOOK_SECRET=tomato-webhook-secret:latest,SEED_PASSWORD=tomato-seed-password:latest"
   if exists gc secrets describe tomato-groq-api-key; then secrets+=",GROQ_API_KEY=tomato-groq-api-key:latest"; fi
 
-  step "Building backend/ with Cloud Build and deploying $SERVICE to Cloud Run"
+  step "Building the Dockerfile with Cloud Build and deploying $SERVICE to Cloud Run"
   # --no-cpu-throttling and one warm instance: the dispatch worker and the tracking streams run
   # between requests, so the CPU must stay on. --timeout 3600 lets a stream stay open an hour.
-  gc run deploy "$SERVICE" --source backend --region "$REGION" --service-account "$RUNTIME_SA" \
+  gc run deploy "$SERVICE" --source . --region "$REGION" --service-account "$RUNTIME_SA" \
     --add-cloudsql-instances "${PROJECT_ID}:${REGION}:${INSTANCE}" \
     --no-cpu-throttling --min-instances 1 --max-instances 1 --cpu 1 --memory 512Mi \
     --concurrency 500 --timeout 3600 --allow-unauthenticated \
-    --set-env-vars "EVAL_HOOKS_ENABLED=true,DATABASE_POOL_SIZE=8,DISPATCH_CONCURRENCY=6,LOG_LEVEL=info" \
+    --set-env-vars "EVAL_HOOKS_ENABLED=true,MOCK_PAYMENTS_ENABLED=true,TRUST_PROXY=true,DATABASE_POOL_SIZE=8,DISPATCH_CONCURRENCY=6,LOG_LEVEL=info" \
     --set-secrets "$secrets"
 
   local base
@@ -115,6 +115,7 @@ deploy() {
   step "Checking $base"
   curl -fsS "$base/health" && echo
   curl -fsS -o /dev/null -w "docs %{http_code}\n" "$base/docs/json"
+  curl -fsS -o /dev/null -w "frontend %{http_code}\n" "$base/"
 }
 
 url() { gc run services describe "$SERVICE" --region "$REGION" --format='value(status.url)'; }

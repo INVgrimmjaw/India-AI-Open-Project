@@ -1,0 +1,12 @@
+# Files `gcloud run deploy --source .` does not upload. A local .env must never leave the machine.
+.gcloudignore
+.git
+.github
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+!**/.env.example
+**/*.log
+backend/test
+docs

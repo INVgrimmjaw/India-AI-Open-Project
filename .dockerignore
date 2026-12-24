@@ -1,0 +1,15 @@
+# Kept out of the build context. A local .env must never reach an image.
+.git
+.github
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+!**/.env.example
+**/*.log
+backend/test
+docs
+deploy
+Dockerfile
+.dockerignore
+.gcloudignore
