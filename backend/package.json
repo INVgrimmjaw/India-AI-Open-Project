@@ -13,6 +13,7 @@
     "migrate": "node --env-file-if-exists=.env src/db/migrate.ts",
     "seed": "node --env-file-if-exists=.env scripts/seed.ts",
     "mock:pay": "node --env-file-if-exists=.env scripts/mock-payment.ts",
+    "simulate": "node --env-file-if-exists=.env scripts/simulate.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --env-file-if-exists=.env --test \"test/**/*.test.ts\""
   },
