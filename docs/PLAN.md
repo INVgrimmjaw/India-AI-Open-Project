@@ -39,8 +39,7 @@ fixes found while the deployment is running.
 - [x] Dockerfile for the API, tested by installing and running it as the image would
 - [x] Deploy script for Google Cloud in asia-south1 (Mumbai): Cloud Run for the API, worker and SSE, with CPU
       always on and one warm instance; Cloud SQL for PostgreSQL; secrets in Secret Manager
-- [ ] First deployment. Waiting for a Google Cloud project with billing, the gcloud CLI and a Groq key
-- [ ] Check that the live URL works in a private window, and that both stay up until 31 Jan
+- First deployment: moved from Google Cloud to AWS on 27 Dec (see below)
 
 ## Day 4 (done, except the runs that need the live URL)
 
@@ -54,6 +53,8 @@ fixes found while the deployment is running.
 
 ## After the build (25 to 27 Dec)
 
-- [ ] Deploy with `deploy/gcp.sh setup` and `deploy/gcp.sh deploy`
+- [x] Deployment moved to AWS on 27 Dec: one EC2 server with Docker Compose and Caddy (`deploy/aws/setup.sh`),
+      tested with stand-in commands and with the browser test through Caddy
+- [ ] Run `deploy/aws/setup.sh` on the EC2 server
 - [ ] Try a real Groq key against the live URL; the tests use a fake Groq server
 - [ ] Check every role in a private window, then submit before 27 Dec, 11:59 PM IST

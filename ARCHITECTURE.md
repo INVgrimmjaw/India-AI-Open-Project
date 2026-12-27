@@ -285,9 +285,10 @@ name the limit.
 
 - The limits leave room for the evaluation: 100 riders and 300 orders in 2 minutes, possibly from one address and
   one customer token. The full simulator run gets no 429.
-- On Cloud Run, `TRUST_PROXY=true` takes the client address from `X-Forwarded-For`. A client can add its own
-  addresses to that header, so the address limits can be dodged. The per-email login limit cannot, which is why
-  logins have both.
+- With `TRUST_PROXY=true`, the client address comes from `X-Forwarded-For`. In the AWS deployment, Caddy
+  replaces whatever a client sends in that header with the address it saw, so the address limits hold. Behind a
+  proxy that appends to the header instead, such as Cloud Run, a client could add its own addresses and dodge
+  them. The per-email login limit cannot be dodged either way, which is why logins have both.
 - Buckets that have filled up again are dropped every minute, and at once past 50,000 keys, so memory stays
   bounded.
 - Each instance counts on its own. With several instances, a shared store such as Redis would be needed.
@@ -476,8 +477,9 @@ Each guarantee was checked by breaking it on purpose and seeing a test fail:
 | Tokens are not stored on the server | No lookup on each request | A token cannot be revoked before it expires (12 hours) |
 | Item names and prices come in the request | There is no menu service in scope | A real system must look prices up on the server |
 | The eval hook gives out tokens without a login | The automated tests need it | It must stay off outside the evaluation deployment |
-| One Cloud Run instance, CPU always on | The worker and the streams run between requests; one instance keeps it simple | No failover; a second instance works, because notifications cross instances |
-| Cloud SQL `db-f1-micro` | The cheapest tier, enough for the evaluation's load | Shared CPU; the script notes how to move up a tier |
+| One EC2 server with Docker Compose | Few moving parts, set up from the browser with one script; the worker and the streams run all the time | No failover, and the database shares the server; a managed database and a second server would remove both |
+| PostgreSQL in a container on the same server | No managed database to set up; connections stay on the machine | Backups are not automatic; the data lives on the server's disk |
+| Caddy for HTTPS | Gets and renews the certificate by itself, streams events unbuffered, and sets the client address | Needs a domain pointed at the server, here a free DuckDNS name |
 | Shared rides before the nearest rider | One trip carries two orders, and idle riders stay free for the next | A nearer idle rider can be passed over, and one of the two customers waits while the other's order is dropped |
 | Surge widens shared rides only | Keeps the brief's 5 km radius and needs no pricing | Does not pull riders from further away or change their pay |
 | ETA ignores shared-ride detours | The ETA model stays simple | A shared order's ETA can be a few minutes early |
@@ -491,23 +493,31 @@ Each guarantee was checked by breaking it on purpose and seeing a test fail:
 
 ```mermaid
 flowchart LR
-  user[Browser or<br/>evaluator] -->|HTTPS| run[Cloud Run, asia-south1<br/>1 instance, CPU always on<br/>API + worker + streams + React app]
-  run -->|Unix socket| sql[(Cloud SQL<br/>PostgreSQL 17)]
-  run -->|at startup| secrets[Secret Manager]
-  run -->|HTTPS| groq[Groq API]
+  user[Browser or<br/>evaluator] -->|HTTPS, DuckDNS name| caddy
+  subgraph ec2[AWS EC2, ap-south-1, Ubuntu 24.04, Elastic IP]
+    caddy[Caddy<br/>certificate, proxy] -->|HTTP| app[App container<br/>API + worker + streams + React app]
+    app --> db[(PostgreSQL 17<br/>container, Docker volume)]
+  end
+  caddy -.->|certificate| le[Let's Encrypt]
+  app -->|HTTPS| groq[Groq API]
 ```
 
-`deploy/gcp.sh setup` creates the database, the runtime service account (allowed only to reach Cloud SQL and read
-secrets) and the secrets. `deploy/gcp.sh deploy` builds the root `Dockerfile` with Cloud Build and deploys it.
-One stage builds the React app and another installs the API's production dependencies. The final image runs
-`node src/server.ts` as the unprivileged `node` user and serves the app from `/app/public`.
-Requests may last an hour, so streams stay open. The instance uses 8 API connections, 7 worker connections and 1
-listener connection, 16 in all, and the database allows 50, so a rollout that briefly runs two instances fits.
+`deploy/aws/setup.sh` installs Docker, adds swap, asks once for the domain and the secrets, and keeps them in
+`deploy/aws/.env`, readable by root only. It generates the database password and the JWT secret, then starts
+`deploy/aws/compose.yml`. Only Caddy publishes ports (80 and 443); the app and the database are reachable only
+inside the Compose network. The containers restart on failure and after a reboot.
+
+The root `Dockerfile` has one stage that builds the React app and another that installs the API's production
+dependencies. The final image runs `node src/server.ts` as the unprivileged `node` user and serves the app from
+`/app/public`. The app uses 8 API connections, 7 worker connections and 1 listener connection, 16 in all, and
+PostgreSQL allows 50.
+
+`deploy/gcp.sh` deploys the same image to Cloud Run with Cloud SQL and Secret Manager instead. It was written
+first and has not been run.
 
 ## Not built
 
-- **The live deployment.** The script and the image are ready and were checked locally. Deploying needs a Google
-  Cloud project with billing.
+- **Automatic database backups.** The database is a container on the deployment server.
 - **Menus and prices on the server.** Orders carry their own item names and prices.
 - **Refunds.** A paid order that is cancelled is marked `REFUND_DUE`. Nothing calls the payment provider.
 - **Shared rate limits** across instances, for example in Redis.

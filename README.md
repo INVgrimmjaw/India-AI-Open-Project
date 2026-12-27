@@ -4,9 +4,9 @@ Order dispatch and live tracking for a food delivery service: a Node.js and Post
 for customers, restaurants, riders and ops, and a simulator.
 
 All four days of the build are done: accounts and roles, the order lifecycle, payments, rider locations,
-dispatch, live tracking with an ETA, AI support, the frontend, the simulator, and the three bonus features. The
-Google Cloud deployment is scripted and waiting for its first run. See [docs/PLAN.md](docs/PLAN.md) for the
-schedule and [ARCHITECTURE.md](ARCHITECTURE.md) for the design.
+dispatch, live tracking with an ETA, AI support, the frontend, the simulator, and the three bonus features. It
+runs on one AWS server (see [Deployment](#deployment)). See [docs/PLAN.md](docs/PLAN.md) for the schedule and
+[ARCHITECTURE.md](ARCHITECTURE.md) for the design.
 
 ![The customer's live tracking page: the rider on the map, the ETA, the order's progress and support](docs/screenshots/customer-tracking.jpg)
 
@@ -331,26 +331,43 @@ with no rider over capacity, 8 shared rides and no HTTP errors. A READY order re
 
 ## Deployment
 
-The API runs on Google Cloud Run in Mumbai (`asia-south1`), with PostgreSQL on Cloud SQL and the secrets in Secret
-Manager. One instance stays warm with its CPU always on, because the dispatch worker and the tracking streams
-work between requests. The same service serves the frontend. [deploy/gcp.sh](deploy/gcp.sh) does everything.
-Install the [gcloud CLI](https://cloud.google.com/sdk/docs/install), then run, from the repository root:
+The live site runs on one AWS EC2 server in Mumbai (`ap-south-1`). Docker Compose runs three containers from
+[deploy/aws/compose.yml](deploy/aws/compose.yml):
+
+- **The app**, built from the [Dockerfile](Dockerfile): the API, the dispatch worker, the tracking streams and
+  the frontend. The image builds the frontend, then holds the API's sources, its runtime dependencies and the
+  built frontend. Migrations run when it starts.
+- **PostgreSQL 17**, with its data on a Docker volume.
+- **Caddy**, which gets the HTTPS certificate from Let's Encrypt, renews it, and forwards requests to the app. It
+  passes event streams through without buffering. It also replaces any `X-Forwarded-For` a client sends with the
+  address it saw, so the rate limits key on the real client.
+
+To deploy:
+
+1. Launch an Ubuntu 24.04 instance (t3.small, or t3.micro), allow SSH, HTTP and HTTPS in its security group, and
+   attach an Elastic IP so the address never changes.
+2. Point a domain at the Elastic IP. A free [DuckDNS](https://www.duckdns.org) name works: `duckdns.org` is on
+   the public suffix list, so each name gets its own Let's Encrypt limits.
+3. On the server, for example through EC2 Instance Connect:
 
 ```bash
-gcloud auth login
-export PROJECT_ID=your-project-id
-PAYMENT_WEBHOOK_SECRET=... SEED_PASSWORD=... GROQ_API_KEY=... deploy/gcp.sh setup   # once, about 15 minutes
-deploy/gcp.sh deploy                                                                # each release
+git clone https://github.com/INVgrimmjaw/India-AI-Open-Project.git
+sudo bash India-AI-Open-Project/deploy/aws/setup.sh          # first time: asks for the domain and the secrets
+sudo bash India-AI-Open-Project/deploy/aws/setup.sh update   # later: pulls the latest code and redeploys
 ```
 
-`setup` turns on the APIs and creates the database, a service account and the secrets. It generates the database
-password and the JWT secret itself. It can be run again: it skips what exists and stores new versions of the
-secrets you pass. `deploy` builds the [Dockerfile](Dockerfile) with Cloud Build, deploys it, and checks
-`/health`, `/docs` and the frontend. The image builds the frontend, then holds the API's sources, its runtime
-dependencies and the built frontend. Migrations run when the server starts.
+[deploy/aws/setup.sh](deploy/aws/setup.sh) installs Docker and adds 2 GB of swap for the frontend build. It asks
+once for the domain, the webhook secret, the demo password and the Groq key, and keeps them in
+`deploy/aws/.env`, readable by root only and ignored by git. It generates the database password and the JWT
+secret. Then it builds and starts the containers and checks `https://<domain>/health`. The containers restart
+on failure and after a reboot, and their logs are capped at 30 MB each. To read the logs:
+`sudo docker compose -f deploy/aws/compose.yml logs -f app`.
 
-The pool sizes are set so that one instance uses 16 database connections, and the database allows 50. After the
-evaluation closes on 31 Jan, delete the project, or the service and the database, to stop the charges.
+The app uses 16 database connections, and PostgreSQL allows 50. After the evaluation closes on 31 Jan, terminate
+the instance and release the Elastic IP to stop the charges.
+
+[deploy/gcp.sh](deploy/gcp.sh) deploys the same image to Google Cloud Run, with Cloud SQL and Secret Manager. It
+was written first and has not been run.
 
 ## AI usage log
 
@@ -360,3 +377,4 @@ evaluation closes on 31 Jan, delete the project, or the service and the database
 | 2 | Claude Code (Claude Opus 5.5) | Wrote the rider location store, the dispatch worker and offers, the race and load tests, and updated these documents |
 | 3 | Claude Code (Claude Opus 5.5) | Wrote live tracking, the ETA model, the delay rules, the Groq support module and its answer check, the tests, the Dockerfile and the Google Cloud deploy script, and updated these documents. Checked Groq's current models and Cloud Run's build permissions against their documentation |
 | 4 | Claude Code (Claude Opus 5.5) | Wrote batching, surge-aware assignment, the rate limits, the restaurant list and mock checkout, the simulator, the React frontend, a browser test of all four roles, and the tests, and updated these documents |
+| 27 Dec | Claude Code (Claude Opus 5.5) | Moved the deployment to AWS: wrote the EC2 setup script, the Compose file and the Caddy config. Tested the script with stand-in commands, and the app behind Caddy with the browser test. Checked which free DNS names are on the public suffix list, and updated these documents |
