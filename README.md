@@ -5,7 +5,7 @@ for customers, restaurants, riders and ops, and a simulator.
 
 All four days of the build are done: accounts and roles, the order lifecycle, payments, rider locations,
 dispatch, live tracking with an ETA, AI support, the frontend, the simulator, and the three bonus features. It
-runs on one AWS server (see [Deployment](#deployment)). See [docs/PLAN.md](docs/PLAN.md) for the schedule and
+runs live at **https://tomato-live-anand.duckdns.org**, on one AWS server (see [Deployment](#deployment)). See [docs/PLAN.md](docs/PLAN.md) for the schedule and
 [ARCHITECTURE.md](ARCHITECTURE.md) for the design.
 
 ![The customer's live tracking page: the rider on the map, the ETA, the order's progress and support](docs/screenshots/customer-tracking.jpg)
@@ -78,8 +78,9 @@ use that password. Accounts that already exist are left as they are.
 | Restaurant | `restaurant@tomato.example` |
 | Rider | `rider@tomato.example` |
 
-The live URL and its demo password will be added here after the first deployment. Open the app at `/` and
-pick a demo account on the sign-in page. The demo restaurant is in central Bengaluru (12.9716, 77.5946), and
+**Live app: https://tomato-live-anand.duckdns.org** (API docs at
+[/docs](https://tomato-live-anand.duckdns.org/docs)). The demo password for all four accounts is
+`TomatoDemo2026`. Pick a demo account on the sign-in page. The demo restaurant is in central Bengaluru (12.9716, 77.5946), and
 the demo rider carries up to 2 orders.
 
 ## API
@@ -331,7 +332,7 @@ with no rider over capacity, 8 shared rides and no HTTP errors. A READY order re
 
 ## Deployment
 
-The live site runs on one AWS EC2 server in Mumbai (`ap-south-1`). Docker Compose runs three containers from
+The live site runs on one AWS EC2 server in Sydney (`ap-southeast-2`). Docker Compose runs three containers from
 [deploy/aws/compose.yml](deploy/aws/compose.yml):
 
 - **The app**, built from the [Dockerfile](Dockerfile): the API, the dispatch worker, the tracking streams and

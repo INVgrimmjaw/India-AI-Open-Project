@@ -494,7 +494,7 @@ Each guarantee was checked by breaking it on purpose and seeing a test fail:
 ```mermaid
 flowchart LR
   user[Browser or<br/>evaluator] -->|HTTPS, DuckDNS name| caddy
-  subgraph ec2[AWS EC2, ap-south-1, Ubuntu 24.04, Elastic IP]
+  subgraph ec2[AWS EC2, ap-southeast-2, Ubuntu 24.04, Elastic IP]
     caddy[Caddy<br/>certificate, proxy] -->|HTTP| app[App container<br/>API + worker + streams + React app]
     app --> db[(PostgreSQL 17<br/>container, Docker volume)]
   end
