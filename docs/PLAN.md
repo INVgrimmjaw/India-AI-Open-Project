@@ -48,13 +48,13 @@ fixes found while the deployment is running.
 - [x] Bonus: rate limiting, two-order batching, surge-aware assignment
 - [x] One image for the API and the frontend; the deploy script builds it from the repository root
 - [x] Final README, ARCHITECTURE and AI usage log
-- [ ] Run the simulator against the live URL, once it is deployed
-- [ ] Add the live URL and the demo password to the README
+- [x] Run the simulator against the live URL: 60 of 60 delivered, 0 double assignments
+- [x] Add the live URL and the demo password to the README
 
 ## After the build (25 to 27 Dec)
 
 - [x] Deployment moved to AWS on 27 Dec: one EC2 server with Docker Compose and Caddy (`deploy/aws/setup.sh`),
       tested with stand-in commands and with the browser test through Caddy
-- [ ] Run `deploy/aws/setup.sh` on the EC2 server
-- [ ] Try a real Groq key against the live URL; the tests use a fake Groq server
-- [ ] Check every role in a private window, then submit before 27 Dec, 11:59 PM IST
+- [x] Run `deploy/aws/setup.sh` on the EC2 server: live at https://tomato-live-anand.duckdns.org
+- [x] A real Groq answer on the live site, checked against the order data
+- [x] Browser test of every role against the live site, then submitted on 27 Dec

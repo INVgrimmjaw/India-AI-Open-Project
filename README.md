@@ -330,6 +330,10 @@ undelivered or any check fails. A local run of the full scenario delivered all 2
 with no rider over capacity, 8 shared rides and no HTTP errors. A READY order reached a rider in a median of
 0.55 s, which includes up to 1 s of the rider's own polling.
 
+Against the live site on 27 Dec (60 orders, 30 riders, 5 restaurants): all 60 delivered, none assigned twice, no
+rider over capacity, 4 shared rides and no HTTP errors. A READY order reached a rider in a median of 0.59 s
+(p95 1.2 s). One order waited 30 s, because its first offer timed out and went to the next rider.
+
 ## Deployment
 
 The live site runs on one AWS EC2 server in Sydney (`ap-southeast-2`). Docker Compose runs three containers from
