@@ -1,0 +1,12 @@
+# HTTPS for the site. Caddy gets and renews the certificate from Let's Encrypt by itself, and
+# redirects HTTP to HTTPS. It flushes event streams at once, so live tracking is not buffered.
+{
+	servers {
+		# Only TCP 80 and 443 are open on the server, so HTTP/3 (UDP) is off.
+		protocols h1 h2
+	}
+}
+
+{$SITE_DOMAIN} {
+	reverse_proxy app:8080
+}

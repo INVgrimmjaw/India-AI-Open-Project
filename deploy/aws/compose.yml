@@ -1,0 +1,73 @@
+# Tomato Live on one server: the app (API, dispatch worker, streams and React frontend), PostgreSQL,
+# and Caddy in front for HTTPS. deploy/aws/setup.sh writes deploy/aws/.env and runs this file.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+name: tomato-live
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    logging: *logging
+    command: ["postgres", "-c", "max_connections=50"]
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run deploy/aws/setup.sh}
+      POSTGRES_DB: tomato
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://tomato:${DB_PASSWORD}@db:5432/tomato
+      JWT_SECRET: ${JWT_SECRET:?run deploy/aws/setup.sh}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?run deploy/aws/setup.sh}
+      SEED_PASSWORD: ${SEED_PASSWORD:?run deploy/aws/setup.sh}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      EVAL_HOOKS_ENABLED: "true"
+      MOCK_PAYMENTS_ENABLED: "true"
+      # Caddy sets X-Forwarded-For to the address it saw, so the rate limits key on the real client.
+      TRUST_PROXY: "true"
+      DATABASE_POOL_SIZE: "8"
+      DISPATCH_CONCURRENCY: "6"
+      LOG_LEVEL: info
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?run deploy/aws/setup.sh}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
